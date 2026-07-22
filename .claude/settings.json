@@ -1,0 +1,33 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm --version)",
+      "Bash(git --version)",
+      "Bash(cp \"C:\\\\TEMP\\\\claude\\\\c--Users-User-Desktop-squad-valtive-calendly-playwright-ts\\\\0630e470-c1f6-4727-8a1e-79a1079c41c0\\\\scratchpad\\\\recon4.js\" \"c:\\\\Users\\\\User\\\\Desktop\\\\squad\\\\valtive-calendly-playwright-ts\\\\_recon4.js\")",
+      "Bash(node _recon4.js)",
+      "Bash(cp \"C:\\\\TEMP\\\\claude\\\\c--Users-User-Desktop-squad-valtive-calendly-playwright-ts\\\\0630e470-c1f6-4727-8a1e-79a1079c41c0\\\\scratchpad\\\\recon5.js\" \"c:\\\\Users\\\\User\\\\Desktop\\\\squad\\\\valtive-calendly-playwright-ts\\\\_recon5.js\")",
+      "Bash(node _recon5.js)",
+      "Bash(cp \"C:\\\\TEMP\\\\claude\\\\c--Users-User-Desktop-squad-valtive-calendly-playwright-ts\\\\0630e470-c1f6-4727-8a1e-79a1079c41c0\\\\scratchpad\\\\recon6.js\" \"c:\\\\Users\\\\User\\\\Desktop\\\\squad\\\\valtive-calendly-playwright-ts\\\\_recon6.js\")",
+      "Bash(node _recon6.js)",
+      "Bash(cd \"c:\\\\Users\\\\User\\\\Desktop\\\\squad\\\\valtive-calendly-playwright-ts\" && rm -f _recon1.js _recon2.js _recon3.js _recon4.js _recon5.js _recon6.js && ls)",
+      "Bash(echo 'const x: number = 5; console.log\\(\"ts-native-ok\", x\\);')",
+      "Bash(node _tstest.ts)",
+      "Bash(rm -f _tstest.ts)",
+      "Bash(node scripts/enumerate-slots.ts)",
+      "Bash(npx playwright *)",
+      "Bash(node -e \"const {devices} = require\\('@playwright/test'\\); console.log\\(JSON.stringify\\(devices['Desktop Chrome'].viewport\\)\\)\")",
+      "Bash(cp \"C:\\\\TEMP\\\\claude\\\\c--Users-User-Desktop-squad-valtive-calendly-playwright-ts\\\\0630e470-c1f6-4727-8a1e-79a1079c41c0\\\\scratchpad\\\\recon8.js\" \"c:\\\\Users\\\\User\\\\Desktop\\\\squad\\\\valtive-calendly-playwright-ts\\\\_recon8.cjs\")",
+      "Bash(node _recon8.cjs)",
+      "Bash(rm -f _recon8.cjs)",
+      "Bash(cp \"C:\\\\TEMP\\\\claude\\\\c--Users-User-Desktop-squad-valtive-calendly-playwright-ts\\\\0630e470-c1f6-4727-8a1e-79a1079c41c0\\\\scratchpad\\\\recon9.js\" \"c:\\\\Users\\\\User\\\\Desktop\\\\squad\\\\valtive-calendly-playwright-ts\\\\_recon9.cjs\")",
+      "Bash(node _recon9.cjs)",
+      "Bash(rm -f _recon9.cjs)",
+      "WebFetch(domain:www.npmjs.com)",
+      "WebFetch(domain:github.com)",
+      "Bash(npm install *)"
+    ],
+    "additionalDirectories": [
+      "c:\\Users\\User\\Desktop\\squad\\valtive-calendly-playwright-ts"
+    ]
+  }
+}

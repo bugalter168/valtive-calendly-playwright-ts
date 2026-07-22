@@ -1,0 +1,14 @@
+
+# Playwright
+node_modules/
+/test-results/
+/playwright-report/
+/blob-report/
+/playwright/.cache/
+/playwright/.auth/
+
+# Secrets — never commit real tokens/emails, see .env.example
+.env
+
+# Booking ledger + slot allocation: runtime state, not source
+.booking-ledger/

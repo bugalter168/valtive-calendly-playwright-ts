@@ -1,4 +1,7 @@
 import type { FrameLocator } from '@playwright/test';
+import { DAY_INTERACTION_TIMEOUT_MS } from '../data/config.ts';
+
+const SELECT_TIME_ATTEMPTS = 3;
 
 /**
  * Wraps the time-slot list shown after a day is selected. Slots render as
@@ -19,8 +22,25 @@ export class CalendlyTimePage {
     return this.frame.getByRole('listitem').getByRole('button').allTextContents();
   }
 
+  /**
+   * Retries the whole two-click interaction, not just the second click:
+   * observed live, the "Next HH:MM" click can hang (a real CI failure, not a
+   * timeout-tuning issue) — re-clicking the time button first is what
+   * re-expands it if the UI ended up in a stuck state, a plain retry of only
+   * the second click wouldn't recover from that.
+   */
   async selectTime(time: string): Promise<void> {
-    await this.frame.getByRole('listitem').getByRole('button', { name: time, exact: true }).click();
-    await this.frame.getByRole('button', { name: `Next ${time}` }).click();
+    const timeButton = this.frame.getByRole('listitem').getByRole('button', { name: time, exact: true });
+    const nextButton = this.frame.getByRole('button', { name: `Next ${time}` });
+
+    for (let attempt = 1; attempt <= SELECT_TIME_ATTEMPTS; attempt++) {
+      try {
+        await timeButton.click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
+        await nextButton.click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
+        return;
+      } catch (err) {
+        if (attempt === SELECT_TIME_ATTEMPTS) throw err;
+      }
+    }
   }
 }

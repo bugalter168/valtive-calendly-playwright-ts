@@ -1,5 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
-import { DESKTOP_VIEWPORT, TIMEZONE_ID } from "./data/config.ts";
+import { DESKTOP_VIEWPORT, TIMEZONE_ID, TEST_TIMEOUT_MS } from "./data/config.ts";
 
 /**
  * Read environment variables from file.
@@ -30,9 +30,13 @@ export default defineConfig({
    * failure mode: fixtures resolve BEFORE the test body runs, so a timeout
    * during fixture setup fires before the test's own setTimeout call is ever
    * reached. The global config timeout is the only thing that covers fixture
-   * setup, so it's raised here rather than only per-test.
+   * setup, so it's the single source of truth here — the spec file no longer
+   * has its own `test.setTimeout()` calls, which were silently overriding
+   * this with a smaller, non-CI-aware value (confirmed live: a beforeAll
+   * failure reported "120000ms exceeded", matching the old in-body override,
+   * not this config value). See data/config.ts for why CI gets roughly double.
    */
-  timeout: 90_000,
+  timeout: TEST_TIMEOUT_MS,
   /*
    * fullyParallel is intentionally OFF, and workers is pinned to 1.
    *

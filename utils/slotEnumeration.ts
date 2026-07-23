@@ -1,5 +1,6 @@
 import type { FrameLocator, Page } from '@playwright/test';
 import { getCalendlyFrame, waitForCalendlyCalendar, clickAndWaitForAvailability } from './browser.ts';
+import { DAY_INTERACTION_TIMEOUT_MS } from '../data/config.ts';
 
 export interface BookableSlot {
   /** Full accessible name of the day button, e.g. "Monday, July 20, 2026 - Times available". Stable identity for a day. */
@@ -98,11 +99,11 @@ async function readTimesForDay(frame: FrameLocator, dayLabel: string): Promise<s
       // click *indefinitely* — which is what turned a stuck enumeration into a
       // full 600s beforeAll timeout. With it, the attempt fails fast, retries,
       // and finally degrades to "skip this day" rather than hanging.
-      await frame.getByRole('button', { name: dayLabel, exact: true }).click({ timeout: 15_000 });
+      await frame.getByRole('button', { name: dayLabel, exact: true }).click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
       await frame
         .getByRole('status')
         .filter({ hasText: /Times for/ })
-        .waitFor({ state: 'visible', timeout: 15_000 });
+        .waitFor({ state: 'visible', timeout: DAY_INTERACTION_TIMEOUT_MS });
       return await frame.getByRole('listitem').getByRole('button').allTextContents();
     } catch (err) {
       if (attempt === DAY_READ_ATTEMPTS) return null;

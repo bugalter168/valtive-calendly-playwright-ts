@@ -52,3 +52,20 @@ export const DESKTOP_VIEWPORT = { width: 1440, height: 900 };
  * pages created via chromium.launch()/browser.newPage() bypass config `use`.
  */
 export const TIMEZONE_ID = process.env.BOOKING_TIMEZONE ?? 'UTC';
+
+/*
+ * Timeout budgets for every wait against the live site, roughly doubled in
+ * CI. GitHub-hosted runners are commodity VMs — slower and less predictable
+ * than a local dev machine — and observed CI failure/retry rates were much
+ * higher than local runs at the same values. Centralized here so there's one
+ * place to tune them, rather than scattered hardcoded numbers that only
+ * matched local conditions (which is exactly what happened before: an
+ * in-body `test.setTimeout()` call was silently overriding the config-level
+ * `timeout` with a smaller, non-CI-aware value).
+ */
+const IS_CI = !!process.env.CI;
+export const TEST_TIMEOUT_MS = IS_CI ? 180_000 : 90_000;
+export const AVAILABILITY_WAIT_MS = IS_CI ? 60_000 : 30_000;
+export const MONTH_CHANGE_WAIT_MS = IS_CI ? 30_000 : 15_000;
+export const DAY_INTERACTION_TIMEOUT_MS = IS_CI ? 30_000 : 15_000;
+export const CALENDAR_READY_TIMEOUT_MS = IS_CI ? 60_000 : 30_000;

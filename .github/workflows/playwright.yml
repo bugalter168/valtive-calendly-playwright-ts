@@ -14,12 +14,27 @@ on:
   schedule:
     - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch:
+    inputs:
+      slot_count:
+        description: >
+          How many distinct slots to fill (schedule/dispatch runs only).
+          Smaller runs are faster and less exposed to live-site flakiness.
+          Set to 40 to run the full suite.
+        type: string
+        default: "15"
 
 jobs:
   test:
     timeout-minutes: 60
     runs-on: ubuntu-latest
     env:
+      # Defaults to 15 for the weekly schedule (which has no inputs to read),
+      # and to the dispatch input otherwise. The full 40 is still one click
+      # away via workflow_dispatch — this only changes the unattended default.
+      # See README for why: every booking test is a real round-trip against a
+      # third-party site, and CI hit a much higher flake/retry rate than local
+      # runs, so routine unattended runs default smaller.
+      BOOKING_SLOT_COUNT: ${{ github.event.inputs.slot_count || '15' }}
       # Used to fill (never submit) the Calendly details form on the booking
       # suite. Only needed for the full run (schedule/dispatch); the cheap
       # push/PR specs don't touch it.
@@ -44,9 +59,10 @@ jobs:
         run: npx playwright install --with-deps
       - name: Run tests
         # push/PR: cheap specs only (fast, minimal live-site load).
-        # schedule/dispatch: full suite including the 40 distinct-slot flows.
+        # schedule/dispatch: booking suite too, BOOKING_SLOT_COUNT slots
+        # (default 15, override via the workflow_dispatch input up to 40).
         # No --workers override: worker count is pinned to 1 in
-        # playwright.config.ts (in-memory slot distinctness depends on it).
+        # playwright.config.ts (slot-distinctness bookkeeping depends on it).
         run: |
           if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
             npx playwright test tests/contact-form.spec.ts tests/seed.spec.ts

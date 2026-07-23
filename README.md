@@ -322,22 +322,57 @@ mapping instead.
 
 ## CI
 
-`.github/workflows/playwright.yml` runs on push, PR, a daily schedule, and
-manual dispatch. Because the 40 distinct-slot flows each hit the live
-valtive.io + Calendly (~40 navigations), running them on every commit would be
-needless load on a third-party site — even though they're side-effect-free. So:
+`.github/workflows/playwright.yml` runs on push, PR, a **weekly** schedule
+(Mondays), and manual dispatch. Because the booking flows each hit the live
+valtive.io + Calendly, running the full suite on every commit would be
+needless load on a third-party site — even though it's side-effect-free. So:
 
 - **push / PR** → only the cheap specs (`contact-form`, `seed`).
-- **schedule (daily) / manual dispatch** → the full suite, including the 40
-  distinct-slot flows.
+- **schedule / manual dispatch** → the booking suite too, but at
+  `BOOKING_SLOT_COUNT=15` by default, not 40 — see "CI reliability" below for
+  why. `workflow_dispatch` exposes a `slot_count` input (default `15`) if you
+  want to run the full 40 on demand.
 
 **Parallelism**: the workflow runs plain `npx playwright test` with no
 `--workers` override, so it inherits `workers: 1` from `playwright.config.ts`
-— the single source of truth. The suite runs serially because the "40 distinct
-slots" guarantee relies on an in-memory Set shared within one worker (see
-[Slot allocation strategy](#slot-allocation-strategy)); a CLI `--workers` flag
-would silently win over the config and break that, so there deliberately isn't
-one.
+— the single source of truth. A CLI `--workers` flag would silently win over
+the config and break the slot-distinctness bookkeeping (see [Slot allocation
+strategy](#slot-allocation-strategy)), so there deliberately isn't one.
+
+### CI reliability
+
+A real CI run took **43 minutes** for 40 slots, with many individual tests
+needing Playwright's built-in retry (`retries: 2` on CI) to pass — a much
+higher flake rate than local runs ever showed. Investigated rather than just
+retried harder:
+
+- **CI runners are slower and less predictable than a local dev machine.**
+  Every live-site wait budget (`data/config.ts`) is now roughly doubled on
+  `CI`: the overall test timeout (90s → 180s), the availability-XHR wait
+  (30s → 60s), and each day/time click's timeout (15s → 30s). These used to be
+  tuned only against local conditions.
+- **A stale in-body `test.setTimeout()` was silently overriding the config
+  timeout** with a smaller, non-CI-aware value — confirmed live, a `beforeAll`
+  failure once reported "120000ms exceeded" instead of the config's value.
+  Removed; the config `timeout` is now the single source of truth (see
+  gotchas).
+- **Calendly's own transient "Oops, something went wrong — Server error"
+  dialog** (with a "Try Again" button) was previously not handled at all —
+  `beforeAll` just waited for a calendar that was never going to appear on its
+  own and timed out. `waitForCalendlyCalendar` now detects and clicks through
+  it (see gotchas).
+- **The "Next HH:MM" click was observed to hang** in a real run (a genuine
+  failure, not a slow-but-working case). `CalendlyTimePage.selectTime` now
+  retries the whole two-click interaction (not just the second click — a
+  stuck UI needs the first click to re-expand it) up to 3 times.
+- **Smaller default slot count for unattended runs** (`BOOKING_SLOT_COUNT=15`
+  on schedule/dispatch): fewer round-trips against a flaky external site means
+  both less exposure to flakiness and a shorter run, without giving up the
+  ability to run the full 40 on demand.
+
+None of this eliminates live-site flakiness — it's someone else's production
+site, not a sandbox under this project's control — but it addresses the
+specific, observed causes rather than just widening timeouts and hoping.
 
 ## Known gotchas (learned the hard way during development)
 
@@ -383,9 +418,9 @@ one.
   resolve when there's no interactive display to paint to (as when driven from
   an automation harness); the run appears to hang in `beforeAll`, and — with no
   click timeout — used to eat the full hook timeout. `readTimesForDay` now
-  clicks with `{ timeout: 15_000 }` so it fails fast and degrades to skipping a
-  day instead. Headless works fine. Run `--headed` from a real desktop session
-  if you want to watch.
+  clicks with an explicit, CI-aware timeout (`DAY_INTERACTION_TIMEOUT_MS`) so
+  it fails fast and degrades to skipping a day instead. Headless works fine.
+  Run `--headed` from a real desktop session if you want to watch.
 - **Calendly gates booking finalization behind a reCAPTCHA.** Clicking
   "Schedule Event" from a Playwright session pops "Confirm you're human" (an
   "I'm not a robot" reCAPTCHA). No automated session passes it, so "You are
@@ -398,3 +433,24 @@ one.
   earlier hard "cannot be completed" block into the reCAPTCHA — it didn't get
   through — and was removed. The confirmation/cancel locators stay `UNVERIFIED`
   because no run can reach that screen.
+- **Calendly has its own transient "Server error" dialog** — "Oops, something
+  went wrong. / Server error. Please check your connection." with a
+  "Try Again" button — confirmed live via a captured page snapshot during a
+  `beforeAll` failure. Distinct from every timeout above: the calendar table
+  genuinely never renders while this is showing, so no amount of waiting fixes
+  it. `waitForCalendlyCalendar` (`utils/browser.ts`) now polls for either the
+  table becoming visible or this button appearing, and clicks "Try Again" if
+  it does, rather than just timing out against a screen that was never going
+  to change on its own.
+- **An in-body `test.setTimeout()` can silently override the config
+  timeout with a smaller value — and won't help the failure mode it looks
+  like it should.** Both were true here: `calendly-booking.spec.ts` used to
+  call `test.setTimeout(2 * 60_000)` at the top of `beforeAll` and each test,
+  which quietly won over `playwright.config.ts`'s `timeout` (confirmed live: a
+  `beforeAll` failure reported "120000ms exceeded", matching the in-body
+  value, not the config one). Worse, that same in-body call is *useless*
+  against a fixture-setup timeout specifically: fixtures resolve before the
+  test body runs, so a timeout during fixture setup fires before the body's
+  own `setTimeout()` call is ever reached. Removed the in-body calls entirely;
+  the config-level `timeout` (`TEST_TIMEOUT_MS` in `data/config.ts`, CI-aware)
+  is now the only source of truth.

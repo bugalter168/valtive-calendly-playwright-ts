@@ -1,5 +1,13 @@
 import type { Browser, FrameLocator, Locator, Page } from '@playwright/test';
-import { CALENDLY_IFRAME_SELECTOR, CONTACT_PAGE_URL, DESKTOP_VIEWPORT, TIMEZONE_ID } from '../data/config.ts';
+import {
+  CALENDLY_IFRAME_SELECTOR,
+  CONTACT_PAGE_URL,
+  DESKTOP_VIEWPORT,
+  TIMEZONE_ID,
+  AVAILABILITY_WAIT_MS,
+  MONTH_CHANGE_WAIT_MS,
+  CALENDAR_READY_TIMEOUT_MS,
+} from '../data/config.ts';
 
 // Calendly renders the calendar grid FIRST (every day disabled,
 // "No times available"), then fetches which days/times are actually bookable
@@ -7,9 +15,8 @@ import { CALENDLY_IFRAME_SELECTOR, CONTACT_PAGE_URL, DESKTOP_VIEWPORT, TIMEZONE_
 // false-empty calendar — the bug that produced "0 slots" on the first live
 // run. So every navigation waits for this response, not just for the grid.
 const AVAILABILITY_URL_PART = '/calendar/range';
-const AVAILABILITY_TIMEOUT_MS = 30_000;
 
-function waitForAvailabilityResponse(page: Page, timeout = AVAILABILITY_TIMEOUT_MS): Promise<unknown> {
+function waitForAvailabilityResponse(page: Page, timeout = AVAILABILITY_WAIT_MS): Promise<unknown> {
   // .catch keeps a genuinely-missing response from hanging the whole timeout in
   // the (unexpected) case it never fires; the grid wait that follows still guards.
   return page
@@ -39,9 +46,40 @@ export function getCalendlyFrame(page: Page): FrameLocator {
   return page.frameLocator(CALENDLY_IFRAME_SELECTOR);
 }
 
-/** Waits for the calendar grid element to render (structural; does NOT guarantee availability has loaded). */
+const CALENDAR_POLL_INTERVAL_MS = 500;
+
+/**
+ * Waits for the calendar grid to be usable — the "Select a Day" table becomes
+ * visible — and recovers from Calendly's own transient failure dialog
+ * ("Oops, something went wrong. / Server error. Please check your
+ * connection." with a "Try Again" button), observed live: without this, a
+ * beforeAll simply timed out waiting for a table that was never going to
+ * appear on its own, because Calendly was sitting on its own error screen the
+ * whole time.
+ *
+ * This polls (checks the actual DOM state, sleeps briefly, checks again)
+ * rather than a single long wait — deliberately not the banned
+ * `page.waitForTimeout()` pattern of waiting blindly with no condition; every
+ * iteration inspects real state and clicks "Try Again" the moment it appears,
+ * rather than waiting out a fixed duration and hoping.
+ */
 export async function waitForCalendlyCalendar(frame: FrameLocator): Promise<void> {
-  await frame.getByRole('table', { name: 'Select a Day' }).waitFor({ state: 'visible' });
+  const table = frame.getByRole('table', { name: 'Select a Day' });
+  const tryAgainButton = frame.getByRole('button', { name: 'Try Again' });
+  const deadline = Date.now() + CALENDAR_READY_TIMEOUT_MS;
+
+  while (Date.now() < deadline) {
+    if (await table.isVisible()) return;
+    if (await tryAgainButton.isVisible()) {
+      console.warn('Calendly showed "Oops, something went wrong" — clicking Try Again and continuing to wait.');
+      await tryAgainButton.click();
+    }
+    await new Promise((resolve) => setTimeout(resolve, CALENDAR_POLL_INTERVAL_MS));
+  }
+
+  // Out of time: let Playwright's own wait produce its normal, clear timeout
+  // error rather than a generic "loop exited" message.
+  await table.waitFor({ state: 'visible', timeout: 1_000 });
 }
 
 /**
@@ -66,7 +104,7 @@ export async function gotoContactPageWithCalendar(page: Page): Promise<FrameLoca
  * the click so it can't be missed.
  */
 export async function clickAndWaitForAvailability(page: Page, frame: FrameLocator, locator: Locator): Promise<void> {
-  const availabilityLoaded = waitForAvailabilityResponse(page, 15_000);
+  const availabilityLoaded = waitForAvailabilityResponse(page, MONTH_CHANGE_WAIT_MS);
   await locator.click();
   await availabilityLoaded;
   await waitForCalendlyCalendar(frame);

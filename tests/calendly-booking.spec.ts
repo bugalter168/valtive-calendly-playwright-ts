@@ -40,9 +40,11 @@ const BOOKING_CASE_ID_START = process.env.QASE_BOOKING_CASE_ID_START
 
 test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no finalize)', () => {
   test.beforeAll(async ({ browser }) => {
-    // Page load + availability wait is the slow part (~20s); enumeration with
-    // the stopAfterCount cap is ~0.2s. 2 minutes is ample and fails fast.
-    test.setTimeout(2 * 60_000);
+    // No test.setTimeout() here — playwright.config.ts's `timeout` (CI-aware,
+    // see data/config.ts) is the single source of truth. An in-body override
+    // here previously silently won over the config value at a smaller,
+    // non-CI-aware number, which is why a beforeAll failure once reported
+    // "120000ms exceeded" instead of the config's timeout.
 
     // Print the identity every form-fill will carry, up front.
     const identity = describeBookingIdentity();
@@ -64,7 +66,7 @@ test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no fin
       calendlyTimePage,
       calendlyDetailsPage,
     }) => {
-      test.setTimeout(2 * 60_000);
+      // No test.setTimeout() here either — see the beforeAll comment above.
       if (BOOKING_CASE_ID_START !== undefined) qase.id(BOOKING_CASE_ID_START + i);
 
       const name = getBookingName();

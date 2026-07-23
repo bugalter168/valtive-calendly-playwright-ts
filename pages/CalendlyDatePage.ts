@@ -1,5 +1,6 @@
 import type { FrameLocator, Page } from '@playwright/test';
 import { clickAndWaitForAvailability } from '../utils/browser.ts';
+import { DAY_INTERACTION_TIMEOUT_MS } from '../data/config.ts';
 
 /**
  * Wraps the "Select a Day" calendar grid inside the Calendly iframe. Days are
@@ -26,13 +27,18 @@ export class CalendlyDatePage {
     return labels.filter((label): label is string => label !== null);
   }
 
-  /** Selects a day by its exact accessible name and waits for the time list to update. */
+  /**
+   * Selects a day by its exact accessible name and waits for the time list to
+   * update. Explicit, CI-aware timeouts on both steps rather than the ambient
+   * default: the equivalent click during enumeration was observed to hang
+   * indefinitely without one (see utils/slotEnumeration.ts).
+   */
   async selectDay(dayLabel: string): Promise<void> {
-    await this.frame.getByRole('button', { name: dayLabel, exact: true }).click();
+    await this.frame.getByRole('button', { name: dayLabel, exact: true }).click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
     await this.frame
       .getByRole('status')
       .filter({ hasText: /Times for/ })
-      .waitFor({ state: 'visible' });
+      .waitFor({ state: 'visible', timeout: DAY_INTERACTION_TIMEOUT_MS });
   }
 
   /** True if a day with this exact label is currently shown and still bookable (not yet taken by someone else). */

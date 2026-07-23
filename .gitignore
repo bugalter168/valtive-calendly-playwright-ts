@@ -12,3 +12,6 @@ node_modules/
 
 # Booking ledger + slot allocation: runtime state, not source
 .booking-ledger/
+
+# Claude Code harness runtime state, not project source
+.claude/scheduled_tasks.lock

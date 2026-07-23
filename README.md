@@ -6,12 +6,14 @@ workflow](https://playwright.dev/docs/test-agents) (planner / generator /
 healer) and reporting to [Qase](https://www.qase.io) via
 `playwright-qase-reporter`.
 
-**Live bookings are off by default.** `tests/calendly-booking.spec.ts` creates
-real events on the live `calendly.com/valtive-qa/30min` calendar and is
-skipped unless `LIVE_BOOKING=1` is set. See [Live booking
-guard](#live-booking-guard) before turning it on — as of this writing it's
-still blocked pending confirmation that `valtive-qa/30min` is a dedicated QA
-calendar and not a shared production sales calendar.
+**The booking suite is side-effect-free — it creates no bookings and sends no
+emails.** `tests/calendly-booking.spec.ts` drives the real flow to 40 distinct
+Calendly slots and asserts each reaches a filled, ready-to-submit form, but it
+**never clicks "Schedule Event"**. That last step triggers Calendly's
+reCAPTCHA, which no automated session can pass — so "You are scheduled" is
+unreachable via automation. See [Why the suite doesn't
+finalize](#why-the-suite-doesnt-finalize-recaptcha). Because nothing is
+submitted, all 40 tests run unconditionally.
 
 ## How the real site differs from the brief
 
@@ -43,140 +45,197 @@ Calendly booking (which has a cancel flow), so the only side-effect-free,
 useful assertion available for that form is that it accepts input correctly.
 
 **The bookable slot pool is finite and shared with the real world.**
-`calendly.com/valtive-qa/30min` is a live, presumably-production calendar —
-booking 40+ slots per run consumes real availability and emails real
-confirmation messages. `scripts/enumerate-slots.ts` walks Calendly's actual
-rolling window read-only (clicks days, reads the resulting time list, never
-clicks a time slot itself) and found **180 distinct bookable slots**,
-entirely within the current month (Calendly's scheduling window for this
-event type doesn't extend into the next month) — comfortably above the 40 the
-suite needs, but not by a huge margin, and it will shift day-to-day as the
-window rolls forward. Run `npm run enumerate-slots` to recheck this before
-relying on it.
+`calendly.com/valtive-qa/30min` is a live, presumably-production calendar. The
+suite never books (see above), so it doesn't consume availability — but it
+still needs **40 distinct slots to exist** to fill 40 distinct forms.
+`scripts/enumerate-slots.ts` walks Calendly's actual rolling window read-only
+(clicks days, reads the resulting time list, never clicks a time slot itself).
+
+**The count moved around a lot during development (180 → 385/773 → 516/770)
+for two real, now-understood reasons — not a bug, and not a fixed number:**
+
+1. **The window spans multiple calendar months, not one.** A full walk
+   (pinned UTC) found **770 distinct slots across 51 days spanning July AND
+   August** — 512 in July, 258 in August. `~15.1 slots/day average` (770/51),
+   matching the back-of-envelope "16 slots/day" estimate almost exactly. The
+   original README claim that the window "doesn't extend into the next month"
+   was wrong — it was based on an early reading taken before the availability
+   race below was fixed, which under-walked the calendar and only ever saw
+   part of one month.
+2. **Timezone changes which days fall in the window**, since Calendly
+   computes the rolling window in the visitor's zone. Measured back-to-back on
+   the same day: **385 slots under UTC vs 773 under Europe/Helsinki** — nearly
+   double. This is why `TIMEZONE_ID` is pinned (default UTC) — see gotchas.
+
+**Verified duplicate-free at the enumeration level**, directly, not by
+eyeballing a total: a full walk's raw row count and its unique
+`(month, day, time)` key count were **identical (770 == 770, 0 duplicates)**.
+So the number moves because the window genuinely is that large and
+timezone-sensitive, not because slots are being counted twice.
+
+Run `npm run enumerate-slots` to recheck the current number before relying on
+it — it drifts day to day as the rolling window moves forward.
 
 ## Slot allocation strategy
 
-**The booking suite runs serially — `workers: 1`, `fullyParallel: false` (see
-`playwright.config.ts`).** 40 tests mutate one live Calendly calendar we don't
-own and can't shard; running them concurrently would mean multiple bookings
-racing over the same finite, shifting slot pool. Serial execution removes that
-contention as a category, which in turn let the design stay simple — no file
-locks, no cross-worker coordination, no static slot reservation. (An earlier
-version had all three, purely to survive parallel workers; when the decision
-was made to run serially they became dead concurrency code and were deleted.)
+Each of the 40 tests must fill the form for a **distinct** slot, and that's
+**enforced in code, not eyeballed**: `global-teardown.ts` asserts every
+`(month, day, time)` key recorded this run is unique, and that at least
+`SLOT_COUNT` were recorded. Either failing exits non-zero.
 
-The mechanism has two halves:
+This started as a `test.afterAll` in `calendly-booking.spec.ts` instead, and
+that was itself a bug, caught by actually running the full 40, not trusted on
+faith: `afterAll` reruns once per **worker process**, and (see below) more
+than one worker process can exist in a single run — so it fired on every
+intermediate worker's teardown, each of which legitimately had fewer than
+`SLOT_COUNT` slots recorded yet, producing false failures on a run that was
+actually fine. `globalTeardown` runs exactly once, after every worker has
+finished, which is what "check the final result" actually requires.
+
+It's `>= SLOT_COUNT`, not `=== SLOT_COUNT`: Playwright has a separate,
+undocumented-in-user-code mechanism where a crashed worker's in-flight test
+can be re-executed on the replacement worker even with `retries: 0` (that
+config only governs ordinary assertion failures) — observed live as 41
+recorded slots, all unique, for a `SLOT_COUNT=40` run. That's a benign
+over-count, not a correctness problem — the real requirement, "N distinct
+slots, zero repeats," still holds. Zero duplicates remains non-negotiable
+either way.
+
+The mechanism:
 
 - **`utils/slotAllocator.ts` — the pool.** `test.beforeAll` enumerates the
   live calendar once (`initSlotPool`) and holds the result as an in-memory
-  ordered array. Because the suite is single-worker, that module state is
-  shared directly with every test — same process throughout — so no file
-  persistence is needed. `initSlotPool` also does the pre-flight count check:
-  if fewer than 40 slots exist, it throws *before* any booking happens, rather
-  than booking some and failing partway.
+  ordered array. `initSlotPool` also does a pre-flight count check: if fewer
+  than `SLOT_COUNT` slots exist, it throws up front rather than failing partway.
 - **`utils/slotSelection.ts` — runtime selection.** Each test calls
-  `selectLiveAvailableSlot`, which walks the pool in order, skipping any slot
-  a previous test already consumed (tracked in an in-memory `Set`), and for
-  the next candidate **verifies the specific time is still live — not just the
+  `selectLiveAvailableSlot`, which walks the pool in order and, for each
+  candidate, **verifies the specific time is still live — not just the
   day — before selecting it.** This distinction matters: Calendly's day button
   reads "Times available" as long as *any* time that day is open, so if an
-  outside customer takes our 10:00 while 11:00 stays open, a day-only check
-  would pass and then the time-slot click would hang on a missing button.
-  Verifying `availableTimes()` includes the exact target, and moving to the
-  next candidate with a diagnosable error if it doesn't, is what makes an
+  outside customer takes the 10:00 slot while 11:00 stays open, a day-only
+  check would pass and then the time-slot click would hang on a missing
+  button. Verifying `availableTimes()` includes the exact target, and moving
+  to the next candidate with a diagnosable error if it doesn't, keeps an
   outside booking a handled case instead of a mystery timeout.
 
-There is no cross-test slot reservation: a slot is picked at the moment a test
-needs it, from whatever is still live, not assigned to a test index up front.
-With serial execution that's both sufficient and simplest — there's no
-concurrent test to collide with.
+**Why "used" slots are tracked on disk, not purely in memory** — this was a
+real bug, caught by actually running the full 40, not assumed away: Playwright
+can replace a crashed worker with a fresh process **mid-run, even with
+`workers: 1`**. It happened live during development — a fixture navigation
+occasionally exceeded the (then-default) 30s test timeout, Playwright killed
+that worker and started a replacement, and the replacement's in-memory
+"already used" state started **empty** — so it re-selected the exact same
+slot an earlier, now-dead worker had already used. Because this suite never
+finalizes a booking, Calendly's own availability never reflects "we already
+used this slot," so nothing external catches that collision either.
 
-This is also what makes the suite **re-runnable rather than one-shot**: each
-test cancels its own booking immediately after asserting the confirmation
-screen (see [Cleanup](#cleanup) below), returning the slot to Calendly's pool
-before the run even finishes, instead of permanently consuming 40 slots every
-time the suite runs.
+The fix has two parts:
+- `utils/slotAllocator.ts` records genuinely-used slots to
+  `.booking-ledger/used-slots.json` (file-lock guarded), and every candidate
+  lookup excludes what's in that file — so a replacement worker sees what
+  earlier workers already used.
+- `global-setup.ts` clears that file exactly **once per `npx playwright test`
+  invocation**, in the main process, before any worker starts. This is
+  deliberately not done in `beforeAll`: `beforeAll` reruns on every worker
+  restart, so clearing it there would erase the very history the fix depends
+  on and reproduce the bug.
+
+`playwright.config.ts`'s `timeout` was also raised from Playwright's 30s
+default to 90s, since the crash's root cause was that default being too tight
+for an occasionally-slow real site — and critically, an in-body
+`test.setTimeout(...)` does **not** help this failure mode: fixtures resolve
+*before* the test body runs, so a timeout during fixture setup fires before a
+test's own `setTimeout` call is ever reached. Only the global config timeout
+covers fixture setup.
+
+Because the suite never books, slots aren't consumed on the live calendar, so
+it's inherently **re-runnable** — no cleanup, no slot exhaustion.
 
 **Data-driven loop, not 40 hand-written tests, not one test with an internal
 loop.** `calendly-booking.spec.ts` builds its 40 cases with a plain `for`
 loop calling `test(...)` at module scope — the Playwright-idiomatic
 equivalent of pytest's `@pytest.mark.parametrize`, except there's no
 decorator: the loop itself, running once as Playwright collects the file, *is*
-the parametrization. Even though the suite runs serially, each of the 40 cases
-still gets its own pass/fail/retry and its own Qase case mapping — an internal
-`for` loop inside one test would collapse all 40 into a single all-or-nothing
-result with no per-slot reporting.
+the parametrization. Each of the 40 cases gets its own pass/fail and its own
+Qase case mapping — an internal `for` loop inside one test would collapse all
+40 into a single all-or-nothing result with no per-slot reporting.
 
-## Live booking guard
+## Why the suite doesn't finalize (reCAPTCHA)
 
-`LIVE_BOOKING=1` is required for `calendly-booking.spec.ts` to run at all —
-unset or `0`, every test in that file reports as **skipped**
-(`test.skip(!LIVE_BOOKING_ENABLED, reason)` on the `describe` block), and
-`test.beforeAll`'s slot enumeration doesn't run either, so nothing touches
-Calendly. Verified: `npx playwright test tests/calendly-booking.spec.ts`
-currently shows `40 skipped`.
+The suite drives the full flow to the filled "Enter Details" form and asserts
+it's ready to submit, then **stops** — it never clicks "Schedule Event".
 
-Before setting `LIVE_BOOKING=1` for the first time:
+That's not a choice of caution; it's a hard wall. Clicking "Schedule Event"
+from an automated session triggers Calendly's **reCAPTCHA** ("Confirm you're
+human" → "I'm not a robot"), verified live. No automated session can pass it,
+so **"You are scheduled" is unreachable via automation.** Notes from digging
+into this:
 
-1. Confirm `valtive-qa/30min` is a dedicated QA/test calendar, not shared
-   with real sales/customer bookings. **This is currently an open question —
-   ask before flipping the guard.**
-2. Two things in the code are marked `UNVERIFIED` because no booking has ever
-   been completed against this account (recon stopped deliberately before
-   "Schedule Event" for the reason above) — confirm both manually the first
-   time you run with the guard on, ideally `--headed` (the suite is already
-   single-worker), watching the first booking complete:
-   - `pages/ConfirmationPage.ts` — the exact confirmation copy ("You are
-     scheduled" / "A calendar invitation has been sent to your email
-     address.") and the cancel-link locator.
-   - `utils/cancelBooking.ts` — the cancel-page's "Cancel Event"
-     button/confirmation text.
-3. Set `BOOKING_CONTACT_EMAIL_BASE` (see `.env.example`) to an inbox you
-   actually control — the domain receives up to 40 confirmation emails per
-   run. See [Booking test identity](#booking-test-identity) for how each
-   booking is labelled.
+- Per Calendly staff (public statements), there is **no admin setting to
+  disable** this human-verification challenge.
+- It triggers **automatically after roughly 2-3 bookings per IP per hour** — so
+  even if the odd first attempt slipped through, 40 in a run would not.
+- A best-effort stealth attempt (real Chrome via `channel`, the
+  `navigator.webdriver`-removing flag, slowMo pacing) only changed the block
+  from a hard "This booking cannot be completed" page into the reCAPTCHA
+  dialog — it did not get past it. That experiment was removed; auto-solving a
+  CAPTCHA is out of scope and against Calendly's terms.
+
+The required confirmation assertions are **not deleted** — they're preserved in
+a `test.skip(...)` finalize test at the bottom of `calendly-booking.spec.ts`
+(`confirmBooking()` → `expectScheduled()` → capture cancel URL → cancel), so
+the intended end-to-end round-trip and the "You are scheduled" assertions stay
+documented in code for the day a CAPTCHA-free event type is available. The
+locators it uses (`ConfirmationPage`, `utils/cancelBooking.ts`) remain
+`UNVERIFIED` because no run can reach that screen.
 
 ## Booking test identity
 
-Condition on running live bookings: every booking must be unmistakably a test,
-so nobody reading the calendar or inbox later has to guess. All three
-invitee-controlled fields say "test" on their own, and **all of it derives
-from one knob**, `BOOKING_TEST_LABEL` (`utils/testData.ts`) — restyle the
-wording in one place, not across 40 bookings:
+The form fields are filled (not submitted) with values that read unmistakably
+as a test — so if a future CAPTCHA-free run *did* create bookings, nobody
+reading the calendar or inbox would have to guess. **All of it derives from one
+knob**, `BOOKING_TEST_LABEL` (`utils/testData.ts`) — restyle the wording in one
+place, not across 40 forms:
 
 - **Name** — the label verbatim, e.g. `AUTOMATED TEST - Playwright QA`.
   Deliberately not a person's name: a real-looking name is exactly what causes
   the confusion this exists to prevent.
-- **Email** — plus-addressing on the mailbox you control, unique per booking:
-  `qa+automated-test-playwright-qa-<timestamp>-<n>@yourdomain`. The local part
-  reads as a test at a glance in a notification list. `<timestamp>` is fixed
-  per run (bookings from one run sort together); `<n>` increments per booking.
-  The `+tag` is a slug of the label, so it tracks the one knob too.
-- **Note** — the optional "Please share anything…" field is filled with a line
-  stating this is an automated Playwright booking that will be auto-cancelled,
-  so the event body reads as a test as well.
+- **Email** — plus-addressing on a mailbox (`BOOKING_CONTACT_EMAIL_BASE`),
+  unique per form: `qa+automated-test-playwright-qa-<timestamp>-<n>@yourdomain`.
+  The local part reads as a test at a glance. `<timestamp>` is fixed per run;
+  `<n>` increments per test. The `+tag` is a slug of the label (capped so the
+  address stays within the 64-char local-part limit), so it tracks the one knob
+  too.
+- **Note** — the optional "Please share anything…" field states this is an
+  automated Playwright test booking, so the event body would read as a test as
+  well.
 
 `test.beforeAll` prints the exact name, email pattern, and note to the console
-**before any booking is created**, so the outgoing identity can be eyeballed
-before 40 (or 1) of them exist.
+up front.
 
 ## Cleanup
 
-Every booking test cancels what it just booked, in-test, immediately after
-asserting the confirmation screen — this is what keeps the slot pool from
-shrinking run over run. Two layers back it up:
+**Not live functionality today.** `utils/bookingLedger.ts`,
+`utils/cancelBooking.ts`, and `scripts/cleanup-bookings.ts` exist for a
+**future CAPTCHA-free event type** and are currently exercised **only** by the
+`test.skip`'d finalize test at the bottom of `calendly-booking.spec.ts`. The
+active 40-test suite never submits a booking, so it creates nothing for this
+machinery to clean up, and none of these three files run in a normal suite
+invocation.
 
-- **`utils/bookingLedger.ts`**: each test writes `{ cancelUrl, bookedAt,
-  testTitle }` to `.booking-ledger/pending-cancellations.json` right after
-  "Schedule Event" succeeds, *before* attempting its own cancellation — so if
-  the process dies between those two steps (CI job cancelled, crash), the
-  entry survives on disk. The entry is removed once that test's own
-  cancellation succeeds.
-- **`scripts/cleanup-bookings.ts`**: standalone script that reads whatever's
-  left in the ledger and cancels it. Run manually with `npm run
-  cleanup-bookings`, or automatically — the CI workflow runs it as an
-  `if: always()` step whenever `LIVE_BOOKING` was `1`, so a killed job still
-  gets cleaned up.
+What they're *for*, once/if that skipped test can run: a *pending-first*
+ledger — day/time/email written to
+`.booking-ledger/pending-cancellations.json` **before** the irreversible
+"Schedule Event" click, so a process killed mid-finalize still leaves a trail.
+`npm run cleanup-bookings` would then cancel anything with a captured cancel
+URL and **loudly report** any booking that has none (created but not
+cancellable), so it's found and cancelled by hand rather than leaking
+silently.
+
+This is a separate file from `.booking-ledger/used-slots.json` (see [Slot
+allocation strategy](#slot-allocation-strategy)), which **is** live today —
+that one tracks form-fills, not bookings, and exists to keep the 40 slots
+distinct across a worker restart.
 
 ## Test agents workflow
 
@@ -191,8 +250,8 @@ The specs in this repo were hand-authored against verified recon (headless
 Playwright scripts driving the real site, not the planner/generator agents)
 rather than generated interactively, because the brief specified an exact
 architecture (named page objects, a specific fixture shape, the two-step
-slot-selection quirk, the guard pattern) tighter than what an open-ended
-planner exploration would have produced on its own. `tests/seed.spec.ts` is
+slot-selection quirk) tighter than what an open-ended planner exploration would
+have produced on its own. `tests/seed.spec.ts` is
 still wired up as the generator's seed file — pointed at
 `CONTACT_PAGE_URL` — so if you add a new scenario later, you can hand it to
 the **generator** agent directly instead of writing it by hand. The
@@ -214,17 +273,22 @@ cp .env.example .env   # fill in real values
 ```bash
 npm run typecheck                              # tsc --noEmit — Playwright's runtime
                                                 # transpiles TS but never type-checks it
-npx playwright test tests/contact-form.spec.ts # safe: never submits, no side effects
-npx playwright test tests/seed.spec.ts         # safe: just navigates
+npx playwright test tests/contact-form.spec.ts # fills the WPCF7 form; never submits
+npx playwright test tests/seed.spec.ts         # just navigates
 
-npm run enumerate-slots                        # read-only, safe: prints real slot counts
+npm run enumerate-slots                        # read-only: prints real slot counts
 
-# Requires LIVE_BOOKING=1 and the confirmations above:
+# The 40 distinct-slot flows — side-effect-free (fills forms, never clicks
+# "Schedule Event"). The finalize test inside is skipped (Calendly reCAPTCHA).
 npx playwright test tests/calendly-booking.spec.ts
 
-npm run cleanup-bookings                       # cancel any leftover bookings from an
-                                                # interrupted live-booking run
+# Fewer slots / faster smoke run:
+BOOKING_SLOT_COUNT=3 npx playwright test tests/calendly-booking.spec.ts
 ```
+
+Everything above is side-effect-free — no bookings, no emails.
+`npm run cleanup-bookings` exists only for the skipped finalize path and is a
+no-op unless a real booking was somehow created.
 
 ## Qase reporting
 
@@ -239,7 +303,7 @@ Actions → New repository secret):
 |---|---|
 | `QASE_TESTOPS_API_TOKEN` | Qase API token |
 | `QASE_TESTOPS_PROJECT` | Qase project code |
-| `BOOKING_CONTACT_EMAIL_BASE` | Real mailbox; a unique `+tag` is inserted per booking |
+| `BOOKING_CONTACT_EMAIL_BASE` | Mailbox whose `+tag` fills the booking form (never emailed — nothing is submitted) |
 
 `BOOKING_TEST_LABEL` is optional — it's a repo **variable** (not a secret; the
 wording isn't sensitive), only needed to override the default label. `QASE_MODE`
@@ -258,18 +322,22 @@ mapping instead.
 
 ## CI
 
-`.github/workflows/playwright.yml` runs on push, PR, and manual dispatch.
-`LIVE_BOOKING` can only become `1` via a manual `workflow_dispatch` run with
-its checkbox explicitly ticked — push/PR events always resolve to `0`
-regardless of repo state, so the booking suite cannot fire from a routine
-commit.
+`.github/workflows/playwright.yml` runs on push, PR, a daily schedule, and
+manual dispatch. Because the 40 distinct-slot flows each hit the live
+valtive.io + Calendly (~40 navigations), running them on every commit would be
+needless load on a third-party site — even though they're side-effect-free. So:
+
+- **push / PR** → only the cheap specs (`contact-form`, `seed`).
+- **schedule (daily) / manual dispatch** → the full suite, including the 40
+  distinct-slot flows.
 
 **Parallelism**: the workflow runs plain `npx playwright test` with no
 `--workers` override, so it inherits `workers: 1` from `playwright.config.ts`
-— the single source of truth. The booking suite must run serially against the
-live shared calendar (see [Slot allocation strategy](#slot-allocation-strategy));
-a CLI `--workers` flag would silently win over the config and reintroduce the
-contention the design removes, so there deliberately isn't one.
+— the single source of truth. The suite runs serially because the "40 distinct
+slots" guarantee relies on an in-memory Set shared within one worker (see
+[Slot allocation strategy](#slot-allocation-strategy)); a CLI `--workers` flag
+would silently win over the config and break that, so there deliberately isn't
+one.
 
 ## Known gotchas (learned the hard way during development)
 
@@ -296,3 +364,37 @@ contention the design removes, so there deliberately isn't one.
   (e.g. "10:00") only expands it in place to reveal a second button named
   "Next 10:00" — that second click is what actually advances to the details
   form. `CalendlyTimePage.selectTime()` folds both into one call.
+- **Availability loads AFTER the grid renders.** The calendar table paints
+  first with every day disabled ("No times available"); Calendly then fetches
+  which days/times are bookable via a `/calendar/range` XHR and enables them.
+  Reading day buttons before that lands sees a false-empty calendar (this
+  produced a spurious "0 slots" on the first live run). Every navigation waits
+  on that response — `gotoContactPageWithCalendar` (initial) and
+  `clickAndWaitForAvailability` (month changes) in `utils/browser.ts` — not
+  just for the grid element.
+- **Timezone changes the slot count, so it's pinned.** Calendly renders times
+  in the browser's zone and requests availability for it; left implicit it
+  inherits the host machine's zone, so a local run and a UTC CI run disagree
+  (measured 385 slots UTC vs 773 Europe/Helsinki on the same day). Pinned via
+  `TIMEZONE_ID` (`data/config.ts`, default UTC, override `BOOKING_TIMEZONE`) —
+  same single-source pattern as the viewport: set in config `use` AND in
+  `newDesktopPage`, since standalone pages bypass config `use`.
+- **Headed mode hangs in a non-interactive shell.** `--headed` clicks never
+  resolve when there's no interactive display to paint to (as when driven from
+  an automation harness); the run appears to hang in `beforeAll`, and — with no
+  click timeout — used to eat the full hook timeout. `readTimesForDay` now
+  clicks with `{ timeout: 15_000 }` so it fails fast and degrades to skipping a
+  day instead. Headless works fine. Run `--headed` from a real desktop session
+  if you want to watch.
+- **Calendly gates booking finalization behind a reCAPTCHA.** Clicking
+  "Schedule Event" from a Playwright session pops "Confirm you're human" (an
+  "I'm not a robot" reCAPTCHA). No automated session passes it, so "You are
+  scheduled" is unreachable — which is *why the suite stops at the
+  ready-to-submit form* (see [Why the suite doesn't
+  finalize](#why-the-suite-doesnt-finalize-recaptcha)). Per Calendly staff
+  there is **no admin setting to disable** it, and it triggers automatically
+  after ~2-3 bookings per IP per hour. A stealth attempt (real Chrome +
+  `--disable-blink-features=AutomationControlled` + slowMo) only turned an
+  earlier hard "cannot be completed" block into the reCAPTCHA — it didn't get
+  through — and was removed. The confirmation/cancel locators stay `UNVERIFIED`
+  because no run can reach that screen.

@@ -93,7 +93,12 @@ const DAY_READ_ATTEMPTS = 3;
 async function readTimesForDay(frame: FrameLocator, dayLabel: string): Promise<string[] | null> {
   for (let attempt = 1; attempt <= DAY_READ_ATTEMPTS; attempt++) {
     try {
-      await frame.getByRole('button', { name: dayLabel, exact: true }).click();
+      // Explicit click timeout: without one, a day button that never becomes
+      // actionable (e.g. headed mode with no interactive display) hangs the
+      // click *indefinitely* — which is what turned a stuck enumeration into a
+      // full 600s beforeAll timeout. With it, the attempt fails fast, retries,
+      // and finally degrades to "skip this day" rather than hanging.
+      await frame.getByRole('button', { name: dayLabel, exact: true }).click({ timeout: 15_000 });
       await frame
         .getByRole('status')
         .filter({ hasText: /Times for/ })

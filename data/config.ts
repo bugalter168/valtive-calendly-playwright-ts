@@ -34,3 +34,21 @@ export const CALENDLY_EVENT_DURATION_MINUTES = 30;
  * must pass this too, since those bypass the Playwright config entirely.
  */
 export const DESKTOP_VIEWPORT = { width: 1440, height: 900 };
+
+/*
+ * Calendly renders slot times in the BROWSER's timezone and requests
+ * availability for it (the /calendar/range XHR carries a `timezone` param,
+ * observed as Europe/Helsinki during the local dry run). Left implicit, it
+ * inherits the host machine's zone — so a local run and a CI run (usually UTC)
+ * would see different slot labels and a shifted availability window, and
+ * enumeration vs. booking could disagree. Pin it so they always agree.
+ *
+ * Defaults to UTC (reproducible, no DST); override with BOOKING_TIMEZONE for a
+ * business zone, e.g. "Europe/Tallinn". Note this changes the slot LABELS you
+ * see, not which absolute slots exist.
+ *
+ * Single source of truth, exactly like DESKTOP_VIEWPORT: applied in
+ * playwright.config.ts's `use` AND in newDesktopPage(), because standalone
+ * pages created via chromium.launch()/browser.newPage() bypass config `use`.
+ */
+export const TIMEZONE_ID = process.env.BOOKING_TIMEZONE ?? 'UTC';

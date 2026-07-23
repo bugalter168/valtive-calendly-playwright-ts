@@ -1,5 +1,5 @@
 import type { Browser, FrameLocator, Locator, Page } from '@playwright/test';
-import { CALENDLY_IFRAME_SELECTOR, CONTACT_PAGE_URL, DESKTOP_VIEWPORT } from '../data/config.ts';
+import { CALENDLY_IFRAME_SELECTOR, CONTACT_PAGE_URL, DESKTOP_VIEWPORT, TIMEZONE_ID } from '../data/config.ts';
 
 // Calendly renders the calendar grid FIRST (every day disabled,
 // "No times available"), then fetches which days/times are actually bookable
@@ -26,7 +26,7 @@ function waitForAvailabilityResponse(page: Page, timeout = AVAILABILITY_TIMEOUT_
  * covers the `page`/`context` fixtures Playwright builds for you.
  */
 export async function newDesktopPage(browser: Browser): Promise<Page> {
-  return browser.newPage({ viewport: DESKTOP_VIEWPORT });
+  return browser.newPage({ viewport: DESKTOP_VIEWPORT, timezoneId: TIMEZONE_ID });
 }
 
 /**

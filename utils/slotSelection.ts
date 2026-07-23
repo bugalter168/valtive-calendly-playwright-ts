@@ -1,6 +1,6 @@
 import type { CalendlyDatePage } from '../pages/CalendlyDatePage.ts';
 import type { CalendlyTimePage } from '../pages/CalendlyTimePage.ts';
-import { remainingCandidates, markConsumed } from './slotAllocator.ts';
+import { remainingCandidates, markConsumed, recordUsedSlot } from './slotAllocator.ts';
 import type { BookableSlot } from './slotEnumeration.ts';
 
 /**
@@ -16,9 +16,11 @@ import type { BookableSlot } from './slotEnumeration.ts';
  * timeout. Here we confirm the exact time is in the live list first, and skip
  * to the next candidate with a diagnosable outcome if it isn't.
  *
- * No cross-test reservation: candidates are consumed from a shared in-memory
- * set in enumeration order. Safe because the suite is serial (workers=1) —
- * there is no concurrent test to collide with.
+ * No cross-test reservation: candidates are consumed from a shared pool in
+ * enumeration order, checked against both this worker's in-memory "already
+ * tried" set and the disk-backed record of what's genuinely been used by any
+ * worker this run (see utils/slotAllocator.ts — the disk part exists
+ * specifically to survive a worker restart mid-run).
  */
 export async function selectLiveAvailableSlot(
   datePage: CalendlyDatePage,
@@ -36,6 +38,7 @@ export async function selectLiveAvailableSlot(
     if (!liveTimes.includes(candidate.time)) continue;
 
     await timePage.selectTime(candidate.time);
+    await recordUsedSlot(candidate);
     return candidate;
   }
 

@@ -14,56 +14,43 @@ import { cancelBooking } from '../utils/cancelBooking.ts';
 import { newDesktopPage, gotoContactPageWithCalendar } from '../utils/browser.ts';
 
 /**
- * Creates real bookings on the live valtive-qa/30min Calendly calendar.
- * Off by default — see README "Live booking guard" before flipping this on.
+ * Drives the real contact-page → Calendly flow and books 40 DISTINCT time
+ * slots — but stops at the filled, ready-to-submit "Enter Details" form
+ * without clicking "Schedule Event".
  *
- * BLOCKED: pending confirmation that valtive-qa/30min is a dedicated QA
- * calendar and not a shared production sales calendar. Set LIVE_BOOKING=1
- * once that's confirmed.
+ * Why not finalize: clicking "Schedule Event" from an automated session
+ * triggers Calendly's reCAPTCHA ("Confirm you're human"), verified live. No
+ * automated session can pass it — per Calendly staff there is no admin setting
+ * to disable it, and it triggers automatically after ~2-3 bookings per IP per
+ * hour. So the "You are scheduled" assertion is unreachable via automation; it
+ * is preserved in the skipped finalize test at the bottom.
  *
- * Runs serially (workers=1, see playwright.config.ts): 40 tests mutating one
- * shared live calendar. Each test dynamically claims the next still-available
- * slot at runtime rather than a statically pre-assigned one — there is no
- * cross-test slot reservation.
+ * Consequence: the suite creates NO bookings and sends NO emails — fully
+ * side-effect-free, so all 40 distinct-slot tests run unconditionally (no
+ * LIVE_BOOKING guard needed).
  */
-const LIVE_BOOKING_ENABLED = process.env.LIVE_BOOKING === '1';
 const SLOT_COUNT = Number(process.env.BOOKING_SLOT_COUNT ?? 40);
 
-// Set to the Qase case ID of "books distinct slot #1" once you've created 40
-// matching cases in Qase; test i maps to BOOKING_CASE_ID_START + i. Left
-// unset it's fine — Qase auto-creates a case per test title on first report.
-// See README "Qase reporting".
+// Set to the Qase case ID of "…slot #1" once you've created matching cases;
+// test i maps to BOOKING_CASE_ID_START + i. Unset is fine — Qase auto-creates
+// a case per test title on first report. See README "Qase reporting".
 const BOOKING_CASE_ID_START = process.env.QASE_BOOKING_CASE_ID_START
   ? Number(process.env.QASE_BOOKING_CASE_ID_START)
   : undefined;
 
-test.describe('Calendly booking flow (creates real bookings)', () => {
-  // Live bookings must NEVER retry: a retry after a post-schedule failure would
-  // create a second real booking. This overrides CI's global retries:2 for this
-  // suite only (surgical — the contact-form test keeps its retry resilience).
-  test.describe.configure({ retries: 0 });
-
-  test.skip(
-    !LIVE_BOOKING_ENABLED,
-    'Blocked pending confirmation that valtive-qa/30min is a dedicated QA calendar, not a shared ' +
-      'production sales calendar — booking 40+ real slots here has real consequences (real calendar ' +
-      'events, real confirmation emails). Set LIVE_BOOKING=1 to enable once confirmed. See README ' +
-      '"Live booking guard".'
-  );
-
+test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no finalize)', () => {
   test.beforeAll(async ({ browser }) => {
-    // Enumerating the live calendar takes longer than Playwright's default 30s
-    // hook timeout; give it room.
-    test.setTimeout(10 * 60_000);
+    // Page load + availability wait is the slow part (~20s); enumeration with
+    // the stopAfterCount cap is ~0.2s. 2 minutes is ample and fails fast.
+    test.setTimeout(2 * 60_000);
 
-    // Print the exact identity every booking will carry BEFORE any are made,
-    // so it can be eyeballed before 40 (or 1) real bookings + emails exist.
+    // Print the identity every form-fill will carry, up front.
     const identity = describeBookingIdentity();
-    console.log('\n=== LIVE BOOKING IDENTITY (about to be created) ===');
+    console.log('\n=== BOOKING FORM IDENTITY (filled, never submitted) ===');
     console.log(`  Name : ${identity.name}`);
-    console.log(`  Email: ${identity.emailPattern}   (<n> increments per booking)`);
+    console.log(`  Email: ${identity.emailPattern}   (<n> increments per test)`);
     console.log(`  Note : ${identity.note}`);
-    console.log('===================================================\n');
+    console.log('=======================================================\n');
 
     const page = await newDesktopPage(browser);
     await gotoContactPageWithCalendar(page);
@@ -72,20 +59,14 @@ test.describe('Calendly booking flow (creates real bookings)', () => {
   });
 
   for (let i = 0; i < SLOT_COUNT; i++) {
-    test(`books distinct slot #${i + 1}`, async ({
-      browser,
+    test(`fills distinct slot #${i + 1} to a ready-to-submit form`, async ({
       calendlyDatePage,
       calendlyTimePage,
       calendlyDetailsPage,
-      confirmationPage,
     }) => {
-      // A booking (select months + book + cancel on a second page) does far
-      // more than a default 30s test allows.
-      test.setTimeout(3 * 60_000);
-
+      test.setTimeout(2 * 60_000);
       if (BOOKING_CASE_ID_START !== undefined) qase.id(BOOKING_CASE_ID_START + i);
 
-      const bookingId = randomUUID();
       const name = getBookingName();
       const email = generateUniqueBookingEmail();
       const note = getBookingNote();
@@ -93,47 +74,66 @@ test.describe('Calendly booking flow (creates real bookings)', () => {
       // Claim + select the next still-live slot (verified down to the time,
       // not just the day). Leaves the page on the "Enter Details" step.
       const slot = await selectLiveAvailableSlot(calendlyDatePage, calendlyTimePage);
-      console.log(`[${test.info().title}] booking ${slot.dayLabel} @ ${slot.time} as ${email}`);
+      console.log(`[${test.info().title}] ${slot.dayLabel} @ ${slot.time} as ${email}`);
 
       await calendlyDetailsPage.fillName(name);
       await calendlyDetailsPage.fillEmail(email);
-      // Third identifier: the free-text note also states this is an automated
-      // test that will auto-cancel, so the booking reads as a test in the
-      // event body too, not just the name/email.
       await calendlyDetailsPage.fillNotes(note);
 
-      // PENDING-FIRST: record the human-identifiable trail (day/time/email)
-      // BEFORE the irreversible "Schedule Event" click. If anything dies after
-      // the click, cleanup-bookings still reports this loudly — no silent
-      // leaked booking, even without a cancel URL yet.
-      await recordPendingBooking({
-        id: bookingId,
-        testTitle: test.info().title,
-        dayLabel: slot.dayLabel,
-        time: slot.time,
-        email,
-        createdAt: new Date().toISOString(),
-      });
-
-      await calendlyDetailsPage.confirmBooking();
-
-      // Enrich the same entry with the cancel URL as soon as the confirmation
-      // page renders (getCancelUrl auto-waits for the cancel link), BEFORE the
-      // strict UNVERIFIED text assertion below — so an assertion failure still
-      // leaves a programmatically cancellable entry, not a leak.
-      const cancelUrl = await confirmationPage.getCancelUrl();
-      await resolveBooking(bookingId, cancelUrl);
-
-      // UNVERIFIED: exact confirmation copy not yet confirmed against this
-      // Calendly account. Confirm this text for real the first time the guard
-      // is flipped on, before trusting it in CI.
-      await confirmationPage.expectScheduled();
-
-      // Immediate cleanup: cancel what we just booked so the slot returns to
-      // the pool instead of permanently consuming it — this is what makes the
-      // suite re-runnable rather than a one-shot that exhausts availability.
-      await cancelBooking(browser, cancelUrl);
-      await removeBooking(bookingId);
+      // Furthest a side-effect-free run can go: assert the form is filled and
+      // submittable. We deliberately DO NOT click "Schedule Event" (reCAPTCHA
+      // — see the describe doc and the skipped finalize test), so no booking is
+      // created and no email is sent.
+      await calendlyDetailsPage.expectReadyToSubmit(name, email, note);
     });
   }
+
+  /**
+   * Kept for documentation and for the day finalization becomes possible (e.g.
+   * a Calendly config without the human-verification gate). SKIPPED
+   * unconditionally: clicking "Schedule Event" triggers a reCAPTCHA that no
+   * automated session can pass, so "You are scheduled" is unreachable here.
+   * This preserves the required confirmation assertions and the full
+   * book-then-cancel round-trip (pending-first ledger + teardown) in code.
+   */
+  test.skip('completes the booking and shows "You are scheduled" — blocked by Calendly reCAPTCHA', async ({
+    browser,
+    calendlyDatePage,
+    calendlyTimePage,
+    calendlyDetailsPage,
+    confirmationPage,
+  }) => {
+    const name = getBookingName();
+    const email = generateUniqueBookingEmail();
+    const note = getBookingNote();
+
+    const slot = await selectLiveAvailableSlot(calendlyDatePage, calendlyTimePage);
+    await calendlyDetailsPage.fillName(name);
+    await calendlyDetailsPage.fillEmail(email);
+    await calendlyDetailsPage.fillNotes(note);
+
+    // Pending-first: record the human-identifiable trail BEFORE the
+    // irreversible click, so an interrupted finalize never leaks silently.
+    const bookingId = randomUUID();
+    await recordPendingBooking({
+      id: bookingId,
+      testTitle: test.info().title,
+      dayLabel: slot.dayLabel,
+      time: slot.time,
+      email,
+      createdAt: new Date().toISOString(),
+    });
+
+    // This is exactly where Calendly's reCAPTCHA appears; the flow never
+    // proceeds past it under automation.
+    await calendlyDetailsPage.confirmBooking();
+
+    const cancelUrl = await confirmationPage.getCancelUrl();
+    await resolveBooking(bookingId, cancelUrl);
+
+    await confirmationPage.expectScheduled();
+
+    await cancelBooking(browser, cancelUrl);
+    await removeBooking(bookingId);
+  });
 });

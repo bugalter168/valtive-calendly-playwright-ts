@@ -1,13 +1,12 @@
-import { defineConfig, devices } from '@playwright/test';
-import { DESKTOP_VIEWPORT } from './data/config.ts';
+import { defineConfig, devices } from "@playwright/test";
+import { DESKTOP_VIEWPORT, TIMEZONE_ID } from "./data/config.ts";
 
 /**
  * Read environment variables from file.
  * https://github.com/motdotla/dotenv
  */
-// import dotenv from 'dotenv';
-// import path from 'path';
-// dotenv.config({ path: path.resolve(__dirname, '.env') });
+import dotenv from "dotenv";
+dotenv.config();
 
 /*
  * DESKTOP_VIEWPORT (see data/config.ts) is applied per-project below, not
@@ -21,17 +20,32 @@ import { DESKTOP_VIEWPORT } from './data/config.ts';
  * See https://playwright.dev/docs/test-configuration.
  */
 export default defineConfig({
-  testDir: './tests',
+  testDir: "./tests",
+  /*
+   * Default is 30s per test, which is NOT enough headroom against a real,
+   * occasionally-slow third-party site — confirmed live: a fixture's
+   * page.goto() blew the 30s default ("Test timeout of 30000ms exceeded while
+   * setting up 'page'") while valtive.io was just being slow that moment.
+   * Critically, an in-body `test.setTimeout(...)` call does NOT help this
+   * failure mode: fixtures resolve BEFORE the test body runs, so a timeout
+   * during fixture setup fires before the test's own setTimeout call is ever
+   * reached. The global config timeout is the only thing that covers fixture
+   * setup, so it's raised here rather than only per-test.
+   */
+  timeout: 90_000,
   /*
    * fullyParallel is intentionally OFF, and workers is pinned to 1.
    *
-   * The booking suite books a live Calendly calendar we don't own and can't
-   * shard — 40 tests mutating one shared, external resource. Running them
-   * concurrently would mean multiple bookings racing over the same finite,
-   * shifting slot pool. Serial execution removes that contention entirely
-   * (and let us delete the file-lock + fallback-reservation machinery that
-   * only existed to survive it). The parallelism upside — a few minutes on a
-   * ~once-a-day suite — isn't worth reintroducing that risk.
+   * The booking suite hands each of its 40 tests a DISTINCT slot. Playwright
+   * can replace a crashed worker with a fresh process mid-run even with
+   * workers=1 (confirmed live: a fixture timeout took the worker down, and
+   * the replacement's in-memory state started empty and re-selected a slot
+   * the dead worker had already used) — so distinctness bookkeeping can't be
+   * purely in-memory even under a single worker; see utils/slotAllocator.ts
+   * for how it survives a restart. workers=1 still matters because that
+   * bookkeeping isn't lock-guarded against TRUE concurrent access — it's
+   * restart-safe, not concurrency-safe — and there's no real gain from adding
+   * that on a ~weekly suite.
    *
    * This is THE source of truth for worker count: CI runs plain
    * `npx playwright test` with no --workers override, so it inherits this.
@@ -43,6 +57,19 @@ export default defineConfig({
   /* Retry on CI only */
   retries: process.env.CI ? 2 : 0,
   /*
+   * Runs once per invocation, before any worker starts — see global-setup.ts.
+   * Resets the booking suite's used-slots record for a fresh run without
+   * being wiped by a mid-run worker restart.
+   */
+  globalSetup: "./global-setup.ts",
+  /*
+   * Runs once, after every worker finishes — enforces the "distinct slots"
+   * requirement exactly once for the whole invocation. See global-teardown.ts
+   * for why this replaced an earlier test.afterAll-based version (that hook
+   * reruns once per worker process, which produced false failures).
+   */
+  globalTeardown: "./global-teardown.ts",
+  /*
    * Reporters to use. See https://playwright.dev/docs/test-reporters
    *
    * playwright-qase-reporter mode defaults to 'off' so local runs never try
@@ -51,11 +78,11 @@ export default defineConfig({
    * README "Qase reporting" for the exact secrets needed in CI.
    */
   reporter: [
-    ['html'],
+    ["html"],
     [
-      'playwright-qase-reporter',
+      "playwright-qase-reporter",
       {
-        mode: process.env.QASE_MODE ?? 'off',
+        mode: process.env.QASE_MODE ?? "off",
         debug: false,
         testops: {
           api: {
@@ -64,7 +91,7 @@ export default defineConfig({
           project: process.env.QASE_TESTOPS_PROJECT,
           uploadAttachments: true,
           run: {
-            title: 'Valtive Calendly booking suite',
+            title: "Valtive Calendly booking suite",
             complete: true,
           },
         },
@@ -74,24 +101,32 @@ export default defineConfig({
   /* Shared settings for all the projects below. See https://playwright.dev/docs/api/class-testoptions. */
   use: {
     /* Collect trace when retrying the failed test. See https://playwright.dev/docs/trace-viewer */
-    trace: 'on-first-retry',
+    trace: "on-first-retry",
+
+    /*
+     * Pin the browser timezone so Calendly's slot times and availability
+     * window are deterministic across machines/CI (see data/config.ts). Safe
+     * in top-level `use`: the device descriptors above don't set timezoneId,
+     * so nothing clobbers it — unlike viewport, which they do define.
+     */
+    timezoneId: TIMEZONE_ID,
   },
 
   /* Configure projects for major browsers */
   projects: [
     {
-      name: 'chromium',
-      use: { ...devices['Desktop Chrome'], viewport: DESKTOP_VIEWPORT },
+      name: "chromium",
+      use: { ...devices["Desktop Chrome"], viewport: DESKTOP_VIEWPORT },
     },
 
     {
-      name: 'firefox',
-      use: { ...devices['Desktop Firefox'], viewport: DESKTOP_VIEWPORT },
+      name: "firefox",
+      use: { ...devices["Desktop Firefox"], viewport: DESKTOP_VIEWPORT },
     },
 
     {
-      name: 'webkit',
-      use: { ...devices['Desktop Safari'], viewport: DESKTOP_VIEWPORT },
+      name: "webkit",
+      use: { ...devices["Desktop Safari"], viewport: DESKTOP_VIEWPORT },
     },
 
     /* Test against mobile viewports. */

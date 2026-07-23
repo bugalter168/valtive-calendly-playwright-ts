@@ -4,35 +4,30 @@ on:
     branches: [main, master]
   pull_request:
     branches: [main, master]
+  # The 40-slot booking suite hits the live valtive.io + Calendly ~40 times per
+  # run. It's side-effect-free (fills forms, never clicks "Schedule Event", so
+  # no bookings/emails), but this is still someone else's production site, not
+  # a sandbox — so push/PR run only the cheap specs, and the full suite runs at
+  # most weekly plus whenever manually triggered. No daily schedule: 40 flows
+  # against a live company site, forever, on autopilot, is more load than a
+  # side-effect-free suite justifies.
+  schedule:
+    - cron: "0 6 * * 1" # Mondays 06:00 UTC
   workflow_dispatch:
-    inputs:
-      run_live_booking:
-        description: >
-          Run the LIVE Calendly booking suite (creates real bookings on
-          calendly.com/valtive-qa/30min, each immediately cancelled). Leave
-          unchecked for a normal run — push/PR triggers can never enable this,
-          only a manual dispatch with this box checked can.
-        type: boolean
-        default: false
 
 jobs:
   test:
     timeout-minutes: 60
     runs-on: ubuntu-latest
     env:
-      # Only a manual workflow_dispatch run with the checkbox ticked can ever
-      # set this to 1 — push/PR events fall through to '0' regardless of
-      # what's stored in the repo, so the booking suite cannot fire
-      # accidentally from routine commits.
-      LIVE_BOOKING: ${{ (github.event_name == 'workflow_dispatch' && inputs.run_live_booking) && '1' || '0' }}
-      # BOOKING_TEST_LABEL is optional (code defaults it); override here only to
-      # restyle the wording. The mailbox is required for live bookings.
+      # Used to fill (never submit) the Calendly details form on the booking
+      # suite. Only needed for the full run (schedule/dispatch); the cheap
+      # push/PR specs don't touch it.
       BOOKING_TEST_LABEL: ${{ vars.BOOKING_TEST_LABEL }}
       BOOKING_CONTACT_EMAIL_BASE: ${{ secrets.BOOKING_CONTACT_EMAIL_BASE }}
-      # Only report to Qase when a token is actually configured. On a fresh
-      # clone/fork with no Qase secret, this resolves to 'off' so the reporter
-      # never fails the job for missing credentials — the reporter's behaviour
-      # with mode=testops and no token is undocumented, so we don't rely on it.
+      # Report to Qase only when a token is configured. On a fresh clone/fork
+      # with no Qase secret this resolves to 'off', so the reporter never fails
+      # the job for missing credentials.
       QASE_MODE: ${{ secrets.QASE_TESTOPS_API_TOKEN && 'testops' || 'off' }}
       QASE_TESTOPS_API_TOKEN: ${{ secrets.QASE_TESTOPS_API_TOKEN }}
       QASE_TESTOPS_PROJECT: ${{ secrets.QASE_TESTOPS_PROJECT }}
@@ -47,22 +42,20 @@ jobs:
         run: npm run typecheck
       - name: Install Playwright Browsers
         run: npx playwright install --with-deps
-      - name: Run Playwright tests
-        # No --workers override on purpose: worker count is pinned to 1 in
-        # playwright.config.ts (the booking suite runs serially against a live
-        # shared calendar). Overriding it here would silently win over the
-        # config and reintroduce the contention we designed out.
-        run: npx playwright test
+      - name: Run tests
+        # push/PR: cheap specs only (fast, minimal live-site load).
+        # schedule/dispatch: full suite including the 40 distinct-slot flows.
+        # No --workers override: worker count is pinned to 1 in
+        # playwright.config.ts (in-memory slot distinctness depends on it).
+        run: |
+          if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
+            npx playwright test tests/contact-form.spec.ts tests/seed.spec.ts
+          else
+            npx playwright test
+          fi
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with:
           name: playwright-report
           path: playwright-report/
           retention-days: 30
-      - name: Cancel any leftover bookings
-        # Safety net for a job killed mid-suite (e.g. the 60-minute timeout,
-        # or a manual cancel) between "Schedule Event" and a test's own
-        # cancellation — see utils/bookingLedger.ts and
-        # scripts/cleanup-bookings.ts.
-        if: ${{ always() && env.LIVE_BOOKING == '1' }}
-        run: npm run cleanup-bookings

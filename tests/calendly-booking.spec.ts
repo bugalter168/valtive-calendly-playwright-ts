@@ -40,6 +40,21 @@ const BOOKING_CASE_ID_START = process.env.QASE_BOOKING_CASE_ID_START
   : undefined;
 
 test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no finalize)', () => {
+  // retries: 0 for this suite specifically (overrides CI's global retries: 2).
+  //
+  // Why: a real CI run took ~59 min for 15 slots and was force-cancelled at the
+  // 60-min job limit, having reached only ~12. Each test opens a fresh page and
+  // reloads the heavy valtive.io + Calendly widget (~10s locally, more on CI —
+  // see the timing logs), so a single stuck/slow test at the (CI) 180s test
+  // timeout, retried twice, costs up to 3×180s ≈ 9 minutes. A handful of those
+  // exhausts the hour. Retrying at the whole-test level here just re-pays that
+  // expensive reload; transient blips are already recovered from far more
+  // cheaply *inside* the flow — selectTime/readTimesForDay retry their own
+  // clicks, and waitForCalendlyCalendar clicks through Calendly's "Try Again".
+  // So test-level retries are pure cost here, not resilience. (Revisit if the
+  // per-test reload cost is removed, e.g. by sharing one page across tests.)
+  test.describe.configure({ retries: 0 });
+
   test.beforeAll(async ({ browser }) => {
     // No test.setTimeout() here — playwright.config.ts's `timeout` (CI-aware,
     // see data/config.ts) is the single source of truth. An in-body override

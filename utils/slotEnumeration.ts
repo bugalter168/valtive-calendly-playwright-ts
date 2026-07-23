@@ -1,6 +1,7 @@
 import type { FrameLocator, Page } from '@playwright/test';
 import { getCalendlyFrame, waitForCalendlyCalendar, clickAndWaitForAvailability } from './browser.ts';
 import { DAY_INTERACTION_TIMEOUT_MS } from '../data/config.ts';
+import { logTiming } from './timing.ts';
 
 export interface BookableSlot {
   /** Full accessible name of the day button, e.g. "Monday, July 20, 2026 - Times available". Stable identity for a day. */
@@ -93,6 +94,7 @@ const DAY_READ_ATTEMPTS = 3;
 /** Clicks a day and reads its time list, retrying on transient failures. Returns null if every attempt fails. */
 async function readTimesForDay(frame: FrameLocator, dayLabel: string): Promise<string[] | null> {
   for (let attempt = 1; attempt <= DAY_READ_ATTEMPTS; attempt++) {
+    const attemptStart = Date.now();
     try {
       // Explicit click timeout: without one, a day button that never becomes
       // actionable (e.g. headed mode with no interactive display) hangs the
@@ -106,6 +108,9 @@ async function readTimesForDay(frame: FrameLocator, dayLabel: string): Promise<s
         .waitFor({ state: 'visible', timeout: DAY_INTERACTION_TIMEOUT_MS });
       return await frame.getByRole('listitem').getByRole('button').allTextContents();
     } catch (err) {
+      // Logging the failed-attempt cost makes enumeration's retry spend visible
+      // — a day that fails all attempts burned ~3× DAY_INTERACTION_TIMEOUT_MS.
+      logTiming(`    readTimesForDay "${dayLabel}" attempt ${attempt}/${DAY_READ_ATTEMPTS} FAILED`, Date.now() - attemptStart);
       if (attempt === DAY_READ_ATTEMPTS) return null;
     }
   }

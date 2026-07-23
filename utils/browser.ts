@@ -8,6 +8,7 @@ import {
   MONTH_CHANGE_WAIT_MS,
   CALENDAR_READY_TIMEOUT_MS,
 } from '../data/config.ts';
+import { timed } from './timing.ts';
 
 // Calendly renders the calendar grid FIRST (every day disabled,
 // "No times available"), then fetches which days/times are actually bookable
@@ -90,10 +91,24 @@ export async function waitForCalendlyCalendar(frame: FrameLocator): Promise<void
  */
 export async function gotoContactPageWithCalendar(page: Page): Promise<FrameLocator> {
   const availabilityLoaded = waitForAvailabilityResponse(page);
-  await page.goto(CONTACT_PAGE_URL, { waitUntil: 'load' });
-  await availabilityLoaded;
+  // waitUntil: 'load' (not 'domcontentloaded', not 'networkidle').
+  //
+  // Measured: the whole per-test navigation cost (~7-10s locally) is this
+  // goto. Tried 'domcontentloaded' to skip waiting on the heavy WordPress
+  // page's assets — but it did NOT help: it just moved the cost, because the
+  // Calendly widget genuinely needs that long to become interactive. With
+  // 'domcontentloaded' the day buttons weren't actionable yet, so `selectDay`
+  // (normally ~90ms) ballooned to 2-6s, and the run total got slightly worse.
+  // So the ~10s is intrinsic load-to-interactive time, not wasted asset-wait;
+  // 'load' keeps it in one predictable place (here) so later interactions are
+  // instant. ('networkidle' is separately unusable — it hangs, see gotchas.)
+  //
+  // Sub-timed so a slow CI run attributes cleanly: page (valtive.io), the XHR
+  // (Calendly's availability backend), or the grid render.
+  await timed('    nav.goto valtive.io', () => page.goto(CONTACT_PAGE_URL, { waitUntil: 'load' }).then(() => {}));
+  await timed('    nav.await /calendar/range XHR', () => Promise.resolve(availabilityLoaded));
   const frame = getCalendlyFrame(page);
-  await waitForCalendlyCalendar(frame);
+  await timed('    nav.waitForCalendlyCalendar', () => waitForCalendlyCalendar(frame));
   return frame;
 }
 

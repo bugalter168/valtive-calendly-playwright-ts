@@ -12,6 +12,7 @@ import {
 import { recordPendingBooking, resolveBooking, removeBooking } from '../utils/bookingLedger.ts';
 import { cancelBooking } from '../utils/cancelBooking.ts';
 import { newDesktopPage, gotoContactPageWithCalendar } from '../utils/browser.ts';
+import { timed } from '../utils/timing.ts';
 
 /**
  * Drives the real contact-page → Calendly flow and books 40 DISTINCT time
@@ -55,8 +56,10 @@ test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no fin
     console.log('=======================================================\n');
 
     const page = await newDesktopPage(browser);
-    await gotoContactPageWithCalendar(page);
-    await initSlotPool(page, SLOT_COUNT);
+    await timed('beforeAll: gotoContactPageWithCalendar', async () => {
+      await gotoContactPageWithCalendar(page);
+    });
+    await timed('beforeAll: initSlotPool (enumeration)', () => initSlotPool(page, SLOT_COUNT));
     await page.close();
   });
 
@@ -69,24 +72,34 @@ test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no fin
       // No test.setTimeout() here either — see the beforeAll comment above.
       if (BOOKING_CASE_ID_START !== undefined) qase.id(BOOKING_CASE_ID_START + i);
 
+      const slotNo = `slot#${i + 1}`;
+      const perTestStart = Date.now();
       const name = getBookingName();
       const email = generateUniqueBookingEmail();
       const note = getBookingNote();
 
       // Claim + select the next still-live slot (verified down to the time,
       // not just the day). Leaves the page on the "Enter Details" step.
-      const slot = await selectLiveAvailableSlot(calendlyDatePage, calendlyTimePage);
+      // (Navigation to the page happened in the `page` fixture — timed there.)
+      const slot = await timed(`${slotNo} selectLiveAvailableSlot`, () =>
+        selectLiveAvailableSlot(calendlyDatePage, calendlyTimePage)
+      );
       console.log(`[${test.info().title}] ${slot.dayLabel} @ ${slot.time} as ${email}`);
 
-      await calendlyDetailsPage.fillName(name);
-      await calendlyDetailsPage.fillEmail(email);
-      await calendlyDetailsPage.fillNotes(note);
+      await timed(`${slotNo} fill-form`, async () => {
+        await calendlyDetailsPage.fillName(name);
+        await calendlyDetailsPage.fillEmail(email);
+        await calendlyDetailsPage.fillNotes(note);
+      });
 
       // Furthest a side-effect-free run can go: assert the form is filled and
       // submittable. We deliberately DO NOT click "Schedule Event" (reCAPTCHA
       // — see the describe doc and the skipped finalize test), so no booking is
       // created and no email is sent.
-      await calendlyDetailsPage.expectReadyToSubmit(name, email, note);
+      await timed(`${slotNo} expectReadyToSubmit`, () =>
+        calendlyDetailsPage.expectReadyToSubmit(name, email, note)
+      );
+      console.log(`[t] ${slotNo} TOTAL (excl. page-fixture nav): ${Date.now() - perTestStart}ms`);
     });
   }
 

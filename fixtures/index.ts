@@ -5,6 +5,7 @@ import { CalendlyTimePage } from '../pages/CalendlyTimePage.ts';
 import { CalendlyDetailsPage } from '../pages/CalendlyDetailsPage.ts';
 import { ConfirmationPage } from '../pages/ConfirmationPage.ts';
 import { getCalendlyFrame, gotoContactPageWithCalendar } from '../utils/browser.ts';
+import { timed } from '../utils/timing.ts';
 
 interface Fixtures {
   contactFormPage: ContactFormPage;
@@ -35,7 +36,13 @@ export const test = base.extend<Fixtures>({
     // Navigate AND wait for Calendly availability to load — not just the grid.
     // Reading day buttons before the availability XHR lands sees every day as
     // "No times available" (a false-empty calendar).
-    await gotoContactPageWithCalendar(page);
+    //
+    // Timed because this runs ONCE PER TEST (fresh page per test), so on a slow
+    // site it can dominate the whole run — 15 tests × a slow page load is a
+    // prime suspect for the CI blow-up.
+    await timed('page-fixture: navigate + await Calendly availability', async () => {
+      await gotoContactPageWithCalendar(page);
+    });
     await use(page);
   },
 

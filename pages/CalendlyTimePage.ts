@@ -1,5 +1,6 @@
 import type { FrameLocator } from '@playwright/test';
 import { DAY_INTERACTION_TIMEOUT_MS } from '../data/config.ts';
+import { logTiming } from '../utils/timing.ts';
 
 const SELECT_TIME_ATTEMPTS = 3;
 
@@ -34,11 +35,17 @@ export class CalendlyTimePage {
     const nextButton = this.frame.getByRole('button', { name: `Next ${time}` });
 
     for (let attempt = 1; attempt <= SELECT_TIME_ATTEMPTS; attempt++) {
+      const attemptStart = Date.now();
       try {
         await timeButton.click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
         await nextButton.click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
+        if (attempt > 1) logTiming(`    selectTime ${time} succeeded on attempt ${attempt}`, Date.now() - attemptStart);
         return;
       } catch (err) {
+        // A failed attempt likely burned the full DAY_INTERACTION_TIMEOUT_MS —
+        // logging it makes the retry cost visible instead of hidden inside a
+        // silently-slow selectTime.
+        logTiming(`    selectTime ${time} attempt ${attempt}/${SELECT_TIME_ATTEMPTS} FAILED`, Date.now() - attemptStart);
         if (attempt === SELECT_TIME_ATTEMPTS) throw err;
       }
     }

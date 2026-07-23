@@ -2,6 +2,7 @@ import type { CalendlyDatePage } from '../pages/CalendlyDatePage.ts';
 import type { CalendlyTimePage } from '../pages/CalendlyTimePage.ts';
 import { remainingCandidates, markConsumed, recordUsedSlot } from './slotAllocator.ts';
 import type { BookableSlot } from './slotEnumeration.ts';
+import { timed, logTiming } from './timing.ts';
 
 /**
  * Selects the next slot from the pre-enumerated pool that is STILL live and
@@ -26,24 +27,53 @@ export async function selectLiveAvailableSlot(
   datePage: CalendlyDatePage,
   timePage: CalendlyTimePage
 ): Promise<BookableSlot> {
-  for (const candidate of remainingCandidates()) {
+  const overallStart = Date.now();
+  const candidates = remainingCandidates();
+  let examined = 0;
+  let skippedDayGone = 0;
+  let skippedTimeGone = 0;
+
+  for (const candidate of candidates) {
+    examined += 1;
     // Consume up-front: viable or not, no later test should reconsider this one.
     markConsumed(candidate);
+    const candStart = Date.now();
 
-    await datePage.navigateToMonth(candidate.monthLabel);
-    if (!(await datePage.isDayAvailable(candidate.dayLabel))) continue;
+    await timed(`  navigateToMonth ${candidate.monthLabel}`, () => datePage.navigateToMonth(candidate.monthLabel));
 
-    await datePage.selectDay(candidate.dayLabel);
+    // A candidate whose whole DAY is gone (or whose specific TIME is gone) is
+    // the staleness signal we're hunting: enumeration happens once at the
+    // start of the run, but the calendar keeps moving — slots near "now"
+    // expire as a slow run drags on. Logging the reason + count per selection
+    // shows whether later tests (e.g. the #14 that kept failing) are paying to
+    // walk past a growing pile of expired early-pool slots.
+    if (!(await datePage.isDayAvailable(candidate.dayLabel))) {
+      skippedDayGone += 1;
+      logTiming(`  SKIP day-gone "${candidate.dayLabel}"`, Date.now() - candStart);
+      continue;
+    }
+
+    await timed(`  selectDay ${candidate.dayLabel}`, () => datePage.selectDay(candidate.dayLabel));
     const liveTimes = await timePage.availableTimes();
-    if (!liveTimes.includes(candidate.time)) continue;
+    if (!liveTimes.includes(candidate.time)) {
+      skippedTimeGone += 1;
+      logTiming(`  SKIP time-gone ${candidate.dayLabel} @ ${candidate.time}`, Date.now() - candStart);
+      continue;
+    }
 
-    await timePage.selectTime(candidate.time);
+    await timed(`  selectTime ${candidate.time}`, () => timePage.selectTime(candidate.time));
     await recordUsedSlot(candidate);
+    logTiming(
+      `selectLiveAvailableSlot -> ${candidate.dayLabel} @ ${candidate.time} ` +
+        `(examined ${examined}/${candidates.length}, skipped ${skippedDayGone} day-gone + ${skippedTimeGone} time-gone)`,
+      Date.now() - overallStart
+    );
     return candidate;
   }
 
   throw new Error(
-    'No pre-enumerated slot is still live-available (every remaining candidate had its day or its ' +
-      'specific time taken since enumeration). The calendar changed too much mid-run — re-run the suite.'
+    `No pre-enumerated slot is still live-available: examined all ${candidates.length} remaining candidates, ` +
+      `${skippedDayGone} had their day gone and ${skippedTimeGone} had their specific time gone since ` +
+      `enumeration. The calendar changed too much mid-run — re-run the suite.`
   );
 }

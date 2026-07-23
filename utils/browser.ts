@@ -47,40 +47,63 @@ export function getCalendlyFrame(page: Page): FrameLocator {
   return page.frameLocator(CALENDLY_IFRAME_SELECTOR);
 }
 
-const CALENDAR_POLL_INTERVAL_MS = 500;
+const ERROR_RECOVERY_POLL_INTERVAL_MS = 500;
 
 /**
- * Waits for the calendar grid to be usable — the "Select a Day" table becomes
- * visible — and recovers from Calendly's own transient failure dialog
- * ("Oops, something went wrong. / Server error. Please check your
- * connection." with a "Try Again" button), observed live: without this, a
- * beforeAll simply timed out waiting for a table that was never going to
- * appear on its own, because Calendly was sitting on its own error screen the
- * whole time.
+ * Waits for `target` to become visible, recovering from Calendly's own
+ * transient failure dialog along the way ("Oops, something went wrong. /
+ * Server error. Please check your connection." with a "Try Again" button) —
+ * observed live at the initial calendar load, and confirmed to also occur at
+ * a second, different point in the flow (after clicking "Next HH:MM", waiting
+ * for the "Enter Details" form — a CI run hung there for the full test
+ * timeout with no recovery, because only the calendar-load wait had this
+ * handling). Shared here rather than duplicated per call site, since it's
+ * evidently not a one-spot problem.
  *
- * This polls (checks the actual DOM state, sleeps briefly, checks again)
- * rather than a single long wait — deliberately not the banned
- * `page.waitForTimeout()` pattern of waiting blindly with no condition; every
- * iteration inspects real state and clicks "Try Again" the moment it appears,
- * rather than waiting out a fixed duration and hoping.
+ * Polls (checks real DOM state, sleeps briefly, checks again) rather than a
+ * single long wait — deliberately not the banned `page.waitForTimeout()`
+ * pattern of waiting blindly with no condition; every iteration inspects
+ * actual state and clicks "Try Again" the moment it appears, rather than
+ * waiting out a fixed duration and hoping.
  */
-export async function waitForCalendlyCalendar(frame: FrameLocator): Promise<void> {
-  const table = frame.getByRole('table', { name: 'Select a Day' });
+async function waitForReadyOrRecoverFromError(
+  frame: FrameLocator,
+  target: Locator,
+  timeoutMs: number,
+  label: string
+): Promise<void> {
   const tryAgainButton = frame.getByRole('button', { name: 'Try Again' });
-  const deadline = Date.now() + CALENDAR_READY_TIMEOUT_MS;
+  const deadline = Date.now() + timeoutMs;
 
   while (Date.now() < deadline) {
-    if (await table.isVisible()) return;
+    if (await target.isVisible()) return;
     if (await tryAgainButton.isVisible()) {
-      console.warn('Calendly showed "Oops, something went wrong" — clicking Try Again and continuing to wait.');
+      console.warn(`Calendly showed "Oops, something went wrong" while waiting for ${label} — clicking Try Again.`);
       await tryAgainButton.click();
     }
-    await new Promise((resolve) => setTimeout(resolve, CALENDAR_POLL_INTERVAL_MS));
+    await new Promise((resolve) => setTimeout(resolve, ERROR_RECOVERY_POLL_INTERVAL_MS));
   }
 
   // Out of time: let Playwright's own wait produce its normal, clear timeout
   // error rather than a generic "loop exited" message.
-  await table.waitFor({ state: 'visible', timeout: 1_000 });
+  await target.waitFor({ state: 'visible', timeout: 1_000 });
+}
+
+/** Waits for the calendar grid ("Select a Day" table) to render and be usable. */
+export async function waitForCalendlyCalendar(frame: FrameLocator): Promise<void> {
+  const table = frame.getByRole('table', { name: 'Select a Day' });
+  await waitForReadyOrRecoverFromError(frame, table, CALENDAR_READY_TIMEOUT_MS, 'the calendar grid');
+}
+
+/**
+ * Waits for the "Enter Details" form (the Name field) to render after
+ * clicking "Next HH:MM" — see waitForReadyOrRecoverFromError for why this
+ * needs the same error-dialog recovery as the calendar load, confirmed live
+ * (a CI run hung exactly at this transition for the full test timeout).
+ */
+export async function waitForDetailsForm(frame: FrameLocator): Promise<void> {
+  const nameField = frame.getByRole('textbox', { name: 'Name *' });
+  await waitForReadyOrRecoverFromError(frame, nameField, CALENDAR_READY_TIMEOUT_MS, 'the Enter Details form');
 }
 
 /**

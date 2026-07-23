@@ -433,15 +433,42 @@ specific, observed causes rather than just widening timeouts and hoping.
   earlier hard "cannot be completed" block into the reCAPTCHA — it didn't get
   through — and was removed. The confirmation/cancel locators stay `UNVERIFIED`
   because no run can reach that screen.
-- **Calendly has its own transient "Server error" dialog** — "Oops, something
-  went wrong. / Server error. Please check your connection." with a
-  "Try Again" button — confirmed live via a captured page snapshot during a
-  `beforeAll` failure. Distinct from every timeout above: the calendar table
-  genuinely never renders while this is showing, so no amount of waiting fixes
-  it. `waitForCalendlyCalendar` (`utils/browser.ts`) now polls for either the
-  table becoming visible or this button appearing, and clicks "Try Again" if
-  it does, rather than just timing out against a screen that was never going
-  to change on its own.
+- **Calendly has its own transient "Server error" dialog, and it appears at
+  more than one step.** "Oops, something went wrong. / Server error. Please
+  check your connection." with a "Try Again" button — confirmed live via a
+  captured page snapshot during a `beforeAll` failure at the calendar-load
+  step, and confirmed live a second time at a different step: a CI run hung
+  for the full test timeout right after clicking "Next HH:MM", because only
+  the calendar-load wait had recovery for this dialog — the wait for the
+  "Enter Details" form did not. Distinct from every plain timeout here: the
+  target element genuinely never appears while this dialog is showing, so no
+  amount of waiting fixes it, only clicking "Try Again" does.
+  `waitForReadyOrRecoverFromError` (`utils/browser.ts`) is the shared
+  poll-and-recover implementation, used by both `waitForCalendlyCalendar` and
+  `waitForDetailsForm` — written shared specifically because the first
+  instance of this bug turned out not to be a one-spot problem.
+- **CI ran 3x more test executions than intended, silently.**
+  `playwright.config.ts` defines three browser projects (chromium, firefox,
+  webkit); `npx playwright test` with no `--project` filter runs all of them.
+  Combined with `workers: 1` (global, required for slot-distinctness
+  bookkeeping) that's fully serial — so a "15 slots" CI run was actually 45
+  sequential test executions in one job, a major contributor to a 59-minute
+  run that got force-cancelled at the 60-minute job limit having reached only
+  ~12. The workflow now passes `--project=chromium` explicitly for the booking
+  suite.
+- **Firefox has a genuine, reproducible bug with Calendly's time-slot button —
+  this is not the same issue as the timeout tuning above.** Reproduced
+  locally: `--project=firefox` on the identical flow that runs cleanly on
+  Chromium (~9s/slot, every run this session) instead hit `"element is not
+  enabled"` (retried 27+ times) followed by `"element was detached from the
+  DOM, retrying"` on the time-slot click, and the run took **over 2 hours**
+  before erroring out — not a slow pass, a genuine stuck interaction. This
+  reads as Calendly's app re-rendering the button (replacing the DOM node)
+  while Firefox is mid-retry, with Playwright's actionability retry chasing a
+  moving target. This is why CI is chromium-only for now (see above) — it
+  isn't just a cost optimization, Firefox appears to not reliably work here at
+  all. Revisit only with a concrete reason to believe it's fixable, not by
+  just raising timeouts further.
 - **An in-body `test.setTimeout()` can silently override the config
   timeout with a smaller value — and won't help the failure mode it looks
   like it should.** Both were true here: `calendly-booking.spec.ts` used to

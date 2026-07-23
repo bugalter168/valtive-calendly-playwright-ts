@@ -1,6 +1,7 @@
 import type { FrameLocator } from '@playwright/test';
 import { DAY_INTERACTION_TIMEOUT_MS } from '../data/config.ts';
-import { logTiming } from '../utils/timing.ts';
+import { waitForDetailsForm } from '../utils/browser.ts';
+import { timed, logTiming } from '../utils/timing.ts';
 
 const SELECT_TIME_ATTEMPTS = 3;
 
@@ -24,11 +25,16 @@ export class CalendlyTimePage {
   }
 
   /**
-   * Retries the whole two-click interaction, not just the second click:
-   * observed live, the "Next HH:MM" click can hang (a real CI failure, not a
-   * timeout-tuning issue) — re-clicking the time button first is what
-   * re-expands it if the UI ended up in a stuck state, a plain retry of only
-   * the second click wouldn't recover from that.
+   * Retries the whole two-click-plus-form-wait interaction, not just the
+   * button clicks: observed live on CI, the transition can hang two different
+   * ways — the "Next HH:MM" click itself, or (confirmed separately, a real
+   * ~3-minute hang) the "Enter Details" form never appearing afterward even
+   * though the click succeeded, because Calendly showed its own transient
+   * error dialog there with no recovery. `waitForDetailsForm` now handles that
+   * dialog; wrapping the whole sequence in this retry is the fallback if even
+   * that recovery runs out of budget. Re-clicking the time button first (not
+   * just the failed step) is what re-expands it if the UI ended up reverted
+   * to the time-list view.
    */
   async selectTime(time: string): Promise<void> {
     const timeButton = this.frame.getByRole('listitem').getByRole('button', { name: time, exact: true });
@@ -39,10 +45,11 @@ export class CalendlyTimePage {
       try {
         await timeButton.click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
         await nextButton.click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
+        await timed(`    waitForDetailsForm (after Next ${time})`, () => waitForDetailsForm(this.frame));
         if (attempt > 1) logTiming(`    selectTime ${time} succeeded on attempt ${attempt}`, Date.now() - attemptStart);
         return;
       } catch (err) {
-        // A failed attempt likely burned the full DAY_INTERACTION_TIMEOUT_MS —
+        // A failed attempt likely burned close to the full timeout budget —
         // logging it makes the retry cost visible instead of hidden inside a
         // silently-slow selectTime.
         logTiming(`    selectTime ${time} attempt ${attempt}/${SELECT_TIME_ATTEMPTS} FAILED`, Date.now() - attemptStart);

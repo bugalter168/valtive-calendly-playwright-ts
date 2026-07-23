@@ -61,13 +61,22 @@ jobs:
         # push/PR: cheap specs only (fast, minimal live-site load).
         # schedule/dispatch: booking suite too, BOOKING_SLOT_COUNT slots
         # (default 15, override via the workflow_dispatch input up to 40).
-        # No --workers override: worker count is pinned to 1 in
-        # playwright.config.ts (slot-distinctness bookkeeping depends on it).
+        #
+        # --project=chromium is deliberate, not an oversight: playwright.config.ts
+        # defines chromium+firefox+webkit, and with no --project filter
+        # `npx playwright test` runs ALL of them. Combined with workers:1 (global,
+        # required for slot-distinctness bookkeeping) that's fully SERIAL, not
+        # parallel — so "15 slots" was actually 45 sequential runs (15 x 3
+        # browsers) in one job, confirmed as a major contributor to a 59-minute
+        # run that only reached ~12. Calendly's cross-browser rendering isn't
+        # this project's app to fix, so the 3x multiplier wasn't buying
+        # proportionate value. Chromium only for now; revisit if there's a
+        # concrete reason to believe a different browser matters here.
         run: |
           if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
-            npx playwright test tests/contact-form.spec.ts tests/seed.spec.ts
+            npx playwright test tests/contact-form.spec.ts tests/seed.spec.ts --project=chromium
           else
-            npx playwright test
+            npx playwright test --project=chromium
           fi
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}

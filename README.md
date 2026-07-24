@@ -160,6 +160,35 @@ the parametrization. Each of the 40 cases gets its own pass/fail and its own
 Qase case mapping — an internal `for` loop inside one test would collapse all
 40 into a single all-or-nothing result with no per-slot reporting.
 
+## One page load for all 40 slots (not 40 navigations)
+
+The heavy WordPress page + Calendly widget takes ~8-13s to load. Loading it
+once per test — 40 times — dominated the run and risked the CI job's hour
+limit. Instead the booking suite loads it **once per worker** and reuses it:
+
+- **`sharedCalendlyPage` is a worker-scoped fixture** (`fixtures/index.ts`):
+  navigated a single time, then every test in the worker shares it. The
+  Calendly page objects wrap that one page, so they're worker-scoped too. The
+  contact-form suite is untouched — it keeps its own fresh, test-scoped page,
+  so the two suites stay isolated.
+- **A `beforeEach` returns the shared page to the calendar** via
+  `returnToCalendar` (`utils/browser.ts`): from the filled "Enter Details"
+  screen it clicks Calendly's back arrow and waits for the availability XHR
+  that re-fires — measured **~0.8-1s vs a ~10-13s full reload**. On the first
+  test it's a near-instant no-op (the page was just navigated); any unexpected
+  state falls back to a full reload.
+
+Measured: **40 slots now cost ~1 load + 40×~1.5s** instead of 40×~13s.
+
+One Calendly detail this design had to handle: after returning from "Enter
+Details", the previously-used day stays **selected**, and Calendly renders a
+selected day's button as `disabled` while its times remain usable. So
+`isDayAvailable` keys on the accessible **name** ("...- Times available", which
+a taken-out day loses) rather than `isEnabled()`, and `selectDay` skips
+re-clicking a day that's already selected. Without this, every day would yield
+only its first slot — verified: the fix lets one day supply many distinct
+times (11:30, 12:00, 12:30, … all on the same date) before moving on.
+
 ## Why the suite doesn't finalize (reCAPTCHA)
 
 The suite drives the full flow to the filled "Enter Details" form and asserts

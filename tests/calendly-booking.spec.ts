@@ -11,7 +11,7 @@ import {
 } from '../utils/testData.ts';
 import { recordPendingBooking, resolveBooking, removeBooking } from '../utils/bookingLedger.ts';
 import { cancelBooking } from '../utils/cancelBooking.ts';
-import { newDesktopPage, gotoContactPageWithCalendar } from '../utils/browser.ts';
+import { newDesktopPage, gotoContactPageWithCalendar, returnToCalendar } from '../utils/browser.ts';
 import { timed } from '../utils/timing.ts';
 
 /**
@@ -41,19 +41,22 @@ const BOOKING_CASE_ID_START = process.env.QASE_BOOKING_CASE_ID_START
 
 test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no finalize)', () => {
   // retries: 0 for this suite specifically (overrides CI's global retries: 2).
-  //
-  // Why: a real CI run took ~59 min for 15 slots and was force-cancelled at the
-  // 60-min job limit, having reached only ~12. Each test opens a fresh page and
-  // reloads the heavy valtive.io + Calendly widget (~10s locally, more on CI —
-  // see the timing logs), so a single stuck/slow test at the (CI) 180s test
-  // timeout, retried twice, costs up to 3×180s ≈ 9 minutes. A handful of those
-  // exhausts the hour. Retrying at the whole-test level here just re-pays that
-  // expensive reload; transient blips are already recovered from far more
-  // cheaply *inside* the flow — selectTime/readTimesForDay retry their own
-  // clicks, and waitForCalendlyCalendar clicks through Calendly's "Try Again".
-  // So test-level retries are pure cost here, not resilience. (Revisit if the
-  // per-test reload cost is removed, e.g. by sharing one page across tests.)
+  // A retry re-runs the test body, which selects a fresh slot (the failed one
+  // is already recorded as used) — so a retry consumes an extra slot and adds
+  // noise, without adding resilience: transient blips are already recovered
+  // from far more cheaply *inside* the flow (selectTime/readTimesForDay retry
+  // their own clicks; waitForCalendlyCalendar and waitForDetailsForm click
+  // through Calendly's "Try Again" dialog).
   test.describe.configure({ retries: 0 });
+
+  // Each test reuses ONE shared page (worker-scoped, see fixtures/index.ts),
+  // loaded once instead of 40 times. This returns it to the calendar from
+  // wherever the previous test left it (usually the filled "Enter Details"
+  // form) — ~1s vs a ~10-13s full reload. On the very first test the shared
+  // page was just navigated, so this is a near-instant no-op.
+  test.beforeEach(async ({ sharedCalendlyPage, sharedCalendlyFrame }) => {
+    await timed('beforeEach: returnToCalendar', () => returnToCalendar(sharedCalendlyPage, sharedCalendlyFrame));
+  });
 
   test.beforeAll(async ({ browser }) => {
     // No test.setTimeout() here — playwright.config.ts's `timeout` (CI-aware,

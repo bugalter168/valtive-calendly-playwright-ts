@@ -147,3 +147,44 @@ export async function clickAndWaitForAvailability(page: Page, frame: FrameLocato
   await availabilityLoaded;
   await waitForCalendlyCalendar(frame);
 }
+
+/**
+ * Returns the shared Calendly page to the "Select a Day" calendar from
+ * wherever the previous slot left it (normally the "Enter Details" form), so
+ * the next slot can be filled WITHOUT a full page reload. This is the core of
+ * the single-page-load optimization — a spike measured ~1s here vs a ~10-13s
+ * fresh navigation, which is what lets the whole 40-slot suite reuse one load.
+ *
+ * Robust to whatever state the last test left behind:
+ *  - On "Enter Details" (the back arrow is visible): click it and wait for the
+ *    availability XHR Calendly re-fires, then the grid, then a bookable day —
+ *    going back drops availability to a false-empty state until it reloads
+ *    (confirmed in the spike), so this mirrors the navigation wait.
+ *  - Already on the calendar: nothing to do.
+ *  - Any other / stuck / errored state: fall back to a full reload.
+ */
+export async function returnToCalendar(page: Page, frame: FrameLocator): Promise<void> {
+  const backButton = frame.getByRole('button', { name: 'Go to previous page' });
+  const daysTable = frame.getByRole('table', { name: 'Select a Day' });
+
+  if (await backButton.isVisible()) {
+    const availabilityLoaded = waitForAvailabilityResponse(page, MONTH_CHANGE_WAIT_MS);
+    await backButton.click();
+    await availabilityLoaded;
+    await waitForCalendlyCalendar(frame);
+    // Wait for at least one bookable day to repopulate. The spike showed this
+    // is near-instant once the XHR lands; bound it so a genuinely empty month
+    // can't hang, and let selectLiveAvailableSlot handle an empty result.
+    await frame
+      .getByRole('button', { name: /Times available/ })
+      .first()
+      .waitFor({ state: 'visible', timeout: MONTH_CHANGE_WAIT_MS })
+      .catch(() => {});
+    return;
+  }
+
+  if (await daysTable.isVisible()) return;
+
+  // Unknown/stuck state — full reload as a safety net.
+  await gotoContactPageWithCalendar(page);
+}

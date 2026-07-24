@@ -55,17 +55,31 @@ export class CalendlyDatePage {
    * update. Explicit, CI-aware timeouts on both steps rather than the ambient
    * default: the equivalent click during enumeration was observed to hang
    * indefinitely without one (see utils/slotEnumeration.ts).
+   *
+   * If the day is ALREADY selected, its button is disabled but its times are
+   * already showing — this is the shared-page case, where a prior slot left
+   * this day selected after returning from "Enter Details". Clicking a
+   * disabled button would fail, so we skip the click; the times are ready.
    */
   async selectDay(dayLabel: string): Promise<void> {
-    await this.dayButton(dayLabel).click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
-    await this.timesLoadedStatus.waitFor({ state: 'visible', timeout: DAY_INTERACTION_TIMEOUT_MS });
+    const button = this.dayButton(dayLabel);
+    if (await button.isEnabled()) {
+      await button.click({ timeout: DAY_INTERACTION_TIMEOUT_MS });
+      await this.timesLoadedStatus.waitFor({ state: 'visible', timeout: DAY_INTERACTION_TIMEOUT_MS });
+    }
   }
 
-  /** True if a day with this exact label is currently shown and still bookable (not yet taken by someone else). */
+  /**
+   * True if a day with this exact label is still bookable. Keyed on the
+   * accessible NAME, not `isEnabled()`: a bookable day's label ends
+   * "- Times available" whether it's clickable OR currently selected (Calendly
+   * disables the selected day's button while its times stay usable). A day
+   * that loses all its slots gets relabeled "- No times available", so it no
+   * longer matches `dayLabel` and count drops to 0. Using isEnabled() here
+   * wrongly rejected the already-selected day on the shared page.
+   */
   async isDayAvailable(dayLabel: string): Promise<boolean> {
-    const button = this.dayButton(dayLabel);
-    if ((await button.count()) === 0) return false;
-    return button.isEnabled();
+    return (await this.dayButton(dayLabel).count()) > 0;
   }
 
   async currentMonthLabel(): Promise<string> {

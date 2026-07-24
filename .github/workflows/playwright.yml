@@ -51,6 +51,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          # Caches ~/.npm keyed on package-lock.json so `npm ci` doesn't
+          # re-download every dependency each run.
+          cache: "npm"
+      # Playwright's browser binaries (~350MB) live outside node_modules and
+      # aren't covered by the npm cache. Cache them separately, keyed on the
+      # lockfile — so an unchanged lockfile skips the multi-hundred-MB download.
+      # On a cache hit, `playwright install` below sees the browsers already
+      # present and only installs OS deps (fast); on a miss it downloads.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('**/package-lock.json') }}
+          restore-keys: ${{ runner.os }}-playwright-
       - name: Install dependencies
         run: npm ci
       - name: Typecheck
@@ -74,7 +88,7 @@ jobs:
         # concrete reason to believe a different browser matters here.
         run: |
           if [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "pull_request" ]; then
-            npx playwright test tests/contact-form.spec.ts tests/seed.spec.ts --project=chromium
+            npx playwright test tests/contact-form.spec.ts --project=chromium
           else
             npx playwright test --project=chromium
           fi
@@ -84,3 +98,14 @@ jobs:
           name: playwright-report
           path: playwright-report/
           retention-days: 30
+      - name: Cancel any leftover bookings
+        # Defensive teardown: today this is a no-op, because the suite never
+        # submits a booking (finalization is test.skip'd behind Calendly's
+        # reCAPTCHA), so the ledger is always empty and the script exits 0
+        # without launching a browser. It's here as a safety net for if/when a
+        # CAPTCHA-free sandbox lets the finalization spec run — then a job
+        # killed mid-finalize would leave bookings this step cancels.
+        # `if: always()` so it runs even when the test step failed or was
+        # cancelled — exactly the case a leak would happen in.
+        if: ${{ always() }}
+        run: npm run cleanup-bookings

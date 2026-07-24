@@ -22,13 +22,6 @@ dotenv.config();
 export default defineConfig({
   testDir: "./tests",
   /*
-   * seed.spec.ts is the seed file for the Playwright test-agents workflow (the
-   * generator agent starts from it — see .claude/agents/). It has no
-   * assertions of its own, so it must not run as a real test in any pipeline;
-   * the file stays for the agents, but is excluded from `playwright test`.
-   */
-  testIgnore: "**/seed.spec.ts",
-  /*
    * Default is 30s per test, which is NOT enough headroom against a real,
    * occasionally-slow third-party site — confirmed live: a fixture's
    * page.goto() blew the 30s default ("Test timeout of 30000ms exceeded while

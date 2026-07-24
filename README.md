@@ -280,14 +280,15 @@ Playwright scripts driving the real site, not the planner/generator agents)
 rather than generated interactively, because the brief specified an exact
 architecture (named page objects, a specific fixture shape, the two-step
 slot-selection quirk) tighter than what an open-ended planner exploration would
-have produced on its own. `tests/seed.spec.ts` is
-still wired up as the generator's seed file — pointed at
-`CONTACT_PAGE_URL` — so if you add a new scenario later, you can hand it to
-the **generator** agent directly instead of writing it by hand. The
-**healer** agent is the intended tool for fixing this suite if valtive.io's
-markup changes underneath it (it runs the suite, debugs failures against a
-live browser, and edits locators) — reach for it before hand-patching
-selectors.
+have produced on its own. The scaffolding those agents expect — a `specs/`
+plan directory and a `tests/seed.spec.ts` seed pointed at `CONTACT_PAGE_URL` —
+was intentionally **not** committed: both are throwaway placeholders that
+`playwright init-agents` regenerates on demand, and the mentor review flagged
+them as dead files. Regenerate them (or hand the **generator** a seed
+directly) when you actually add a scenario. The **healer** agent is the
+intended tool for fixing this suite if valtive.io's markup changes underneath
+it (it runs the suite, debugs failures against a live browser, and edits
+locators) — reach for it before hand-patching selectors.
 
 ## Setup
 
@@ -303,7 +304,6 @@ cp .env.example .env   # fill in real values
 npm run typecheck                              # tsc --noEmit — Playwright's runtime
                                                 # transpiles TS but never type-checks it
 npx playwright test tests/contact-form.spec.ts # fills the WPCF7 form; never submits
-npx playwright test tests/seed.spec.ts         # just navigates
 
 npm run enumerate-slots                        # read-only: prints real slot counts
 

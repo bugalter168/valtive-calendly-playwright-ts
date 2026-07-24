@@ -127,18 +127,33 @@ test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no fin
   /**
    * Kept for documentation and for the day finalization becomes possible (e.g.
    * a Calendly config without the human-verification gate). SKIPPED
-   * unconditionally: clicking "Schedule Event" triggers a reCAPTCHA that no
-   * automated session can pass, so "You are scheduled" is unreachable here.
-   * This preserves the required confirmation assertions and the full
-   * book-then-cancel round-trip (pending-first ledger + teardown) in code.
+   * unconditionally, but NOT silently: the `annotation` below surfaces the
+   * blocker — and exactly what's needed to lift it — in the HTML report and CI
+   * output, so it reads as a known, escalated external gate rather than a
+   * forgotten test. Clicking "Schedule Event" triggers a reCAPTCHA no automated
+   * session can pass, so "You are scheduled" is unreachable here. This preserves
+   * the required confirmation assertions and the full book-then-cancel
+   * round-trip (pending-first ledger + teardown) in code.
+   *
+   * Static `test.skip(title, details, body)` — not an in-body `test.skip(true)`
+   * — on purpose: the body never runs, so the worker-scoped shared page is
+   * never set up for a test that only skips (no wasted ~8s load), while the
+   * annotation still attaches at collection time and shows in reports.
    */
-  test.skip('completes the booking and shows "You are scheduled" — blocked by Calendly reCAPTCHA', async ({
-    browser,
-    calendlyDatePage,
-    calendlyTimePage,
-    calendlyDetailsPage,
-    confirmationPage,
-  }) => {
+  test.skip(
+    'completes the booking and shows "You are scheduled" — blocked by Calendly reCAPTCHA',
+    {
+      annotation: {
+        type: 'blocked-external',
+        description:
+          'Calendly reCAPTCHA gates "Schedule Event"; no automated session can pass it, so ' +
+          '"You are scheduled" is unreachable under test. TO UNBLOCK (needs the team): a Calendly ' +
+          'environment with human-verification disabled — e.g. a dedicated test event type / sandbox — ' +
+          'or a mocked verification endpoint. Raised for a testing sandbox; see README ' +
+          '"Why the suite doesn\'t finalize (reCAPTCHA)".',
+      },
+    },
+    async ({ browser, calendlyDatePage, calendlyTimePage, calendlyDetailsPage, confirmationPage }) => {
     const name = getBookingName();
     const email = generateUniqueBookingEmail();
     const note = getBookingNote();

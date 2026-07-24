@@ -212,11 +212,27 @@ into this:
 
 The required confirmation assertions are **not deleted** — they're preserved in
 a `test.skip(...)` finalize test at the bottom of `calendly-booking.spec.ts`
-(`confirmBooking()` → `expectScheduled()` → capture cancel URL → cancel), so
-the intended end-to-end round-trip and the "You are scheduled" assertions stay
-documented in code for the day a CAPTCHA-free event type is available. The
+(`confirmBooking()` → assert "You are scheduled" → capture cancel URL → cancel),
+so the intended end-to-end round-trip and the "You are scheduled" assertions
+stay documented in code for the day a CAPTCHA-free event type is available. The
 locators it uses (`ConfirmationPage`, `utils/cancelBooking.ts`) remain
 `UNVERIFIED` because no run can reach that screen.
+
+**This is escalated, not swallowed.** The skip is not silent: the finalize test
+carries a Playwright `annotation` (`type: 'blocked-external'`) whose
+description states the blocker *and what's needed to lift it*, so it shows up in
+the HTML report and CI output as a known external gate rather than a quietly
+missing test. What the team needs to provide to make this test runnable:
+
+> A Calendly environment where "Schedule Event" does not trigger
+> human-verification — e.g. a dedicated **test event type / sandbox** with the
+> reCAPTCHA challenge disabled — **or** a mocked verification endpoint the test
+> run can point at. With either, un-skipping the finalize test is a one-line
+> change and the confirmation assertions run end-to-end.
+
+Raise this at standup / with whoever owns the Calendly account; until it's
+provided, "ready-to-submit" is the furthest a side-effect-free automated run
+can honestly assert.
 
 ## Booking test identity
 

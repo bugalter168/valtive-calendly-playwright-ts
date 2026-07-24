@@ -1,4 +1,4 @@
-import type { FrameLocator } from '@playwright/test';
+import type { FrameLocator, Locator } from '@playwright/test';
 import { DAY_INTERACTION_TIMEOUT_MS } from '../data/config.ts';
 import { waitForDetailsForm } from '../utils/browser.ts';
 import { timed, logTiming } from '../utils/timing.ts';
@@ -15,13 +15,30 @@ const SELECT_TIME_ATTEMPTS = 3;
  * "Next 10:00"; that second click is what actually advances to the details
  * form. Both clicks are folded into selectTime() so callers deal with a
  * single "pick this time" action.
+ *
+ * The whole-list locator lives in the constructor; the specific time and its
+ * "Next" button are parameterized by the time string (runtime data), so they
+ * are locator factories rather than constructor properties.
  */
 export class CalendlyTimePage {
-  constructor(private readonly frame: FrameLocator) {}
+  /** Every time button currently offered for the selected day. */
+  private readonly timeButtons: Locator;
+
+  constructor(private readonly frame: FrameLocator) {
+    this.timeButtons = frame.getByRole('listitem').getByRole('button');
+  }
+
+  private timeButton(time: string): Locator {
+    return this.frame.getByRole('listitem').getByRole('button', { name: time, exact: true });
+  }
+
+  private nextButton(time: string): Locator {
+    return this.frame.getByRole('button', { name: `Next ${time}` });
+  }
 
   /** 24h-format time labels currently offered for the selected day. */
   async availableTimes(): Promise<string[]> {
-    return this.frame.getByRole('listitem').getByRole('button').allTextContents();
+    return this.timeButtons.allTextContents();
   }
 
   /**
@@ -37,8 +54,8 @@ export class CalendlyTimePage {
    * to the time-list view.
    */
   async selectTime(time: string): Promise<void> {
-    const timeButton = this.frame.getByRole('listitem').getByRole('button', { name: time, exact: true });
-    const nextButton = this.frame.getByRole('button', { name: `Next ${time}` });
+    const timeButton = this.timeButton(time);
+    const nextButton = this.nextButton(time);
 
     for (let attempt = 1; attempt <= SELECT_TIME_ATTEMPTS; attempt++) {
       const attemptStart = Date.now();

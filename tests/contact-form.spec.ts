@@ -30,15 +30,16 @@ const SAMPLE_INPUT = {
 } as const;
 
 test.describe('Contact form (WPCF7)', () => {
-  test('accepts name, email, and message input', async ({ page, contactFormPage }) => {
+  test('accepts name, email, and message input', async ({ contactFormPage }) => {
     if (CONTACT_FORM_CASE_ID !== undefined) qase.id(CONTACT_FORM_CASE_ID);
 
     await contactFormPage.fillName(SAMPLE_INPUT.name);
     await contactFormPage.fillEmail(SAMPLE_INPUT.email);
     await contactFormPage.fillMessage(SAMPLE_INPUT.message);
 
-    await expect(page.getByLabel('Your name')).toHaveValue(SAMPLE_INPUT.name);
-    await expect(page.getByLabel('Your email')).toHaveValue(SAMPLE_INPUT.email);
-    await expect(page.getByLabel('Tell us about you')).toHaveValue(SAMPLE_INPUT.message);
+    // Assert on the page object's own locators — no re-declared selector strings.
+    await expect(contactFormPage.nameInput).toHaveValue(SAMPLE_INPUT.name);
+    await expect(contactFormPage.emailInput).toHaveValue(SAMPLE_INPUT.email);
+    await expect(contactFormPage.messageInput).toHaveValue(SAMPLE_INPUT.message);
   });
 });

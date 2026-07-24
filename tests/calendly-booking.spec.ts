@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { qase } from 'playwright-qase-reporter';
-import { test } from '../fixtures/index.ts';
+import { test, expect } from '../fixtures/index.ts';
 import { initSlotPool } from '../utils/slotAllocator.ts';
 import { selectLiveAvailableSlot } from '../utils/slotSelection.ts';
 import {
@@ -111,9 +111,12 @@ test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no fin
       // submittable. We deliberately DO NOT click "Schedule Event" (reCAPTCHA
       // — see the describe doc and the skipped finalize test), so no booking is
       // created and no email is sent.
-      await timed(`${slotNo} expectReadyToSubmit`, () =>
-        calendlyDetailsPage.expectReadyToSubmit(name, email, note)
-      );
+      await timed(`${slotNo} assert ready-to-submit`, async () => {
+        await expect(calendlyDetailsPage.nameInput).toHaveValue(name);
+        await expect(calendlyDetailsPage.emailInput).toHaveValue(email);
+        await expect(calendlyDetailsPage.notesInput).toHaveValue(note);
+        await expect(calendlyDetailsPage.scheduleButton).toBeEnabled();
+      });
       console.log(`[t] ${slotNo} TOTAL (excl. page-fixture nav): ${Date.now() - perTestStart}ms`);
     });
   }
@@ -161,7 +164,8 @@ test.describe('Calendly booking flow (40 distinct slots, ready-to-submit; no fin
     const cancelUrl = await confirmationPage.getCancelUrl();
     await resolveBooking(bookingId, cancelUrl);
 
-    await confirmationPage.expectScheduled();
+    await expect(confirmationPage.scheduledHeading).toBeVisible();
+    await expect(confirmationPage.invitationText).toBeVisible();
 
     await cancelBooking(browser, cancelUrl);
     await removeBooking(bookingId);
